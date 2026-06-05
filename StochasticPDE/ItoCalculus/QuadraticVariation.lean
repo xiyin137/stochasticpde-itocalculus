@@ -18,7 +18,7 @@ needed for the C² Itô formula proof.
 
 ## Main definitions
 
-* `ItoProcess.quadraticVariation` - The quadratic variation [X]_t = ∫₀ᵗ σ(s,ω)² ds.
+* `ItoProcessModel.quadraticVariation` - The quadratic variation [X]_t = ∫₀ᵗ σ(s,ω)² ds.
 
 ## Main results
 
@@ -56,26 +56,26 @@ noncomputable def ItoProcessCore.quadraticVariation {F : Filtration Ω ℝ}
     For an Itô process dX_t = μ_t dt + σ_t dW_t, the quadratic variation is
     the total accumulated variance from the diffusion term. The drift does NOT
     contribute to the quadratic variation (its contribution is o(dt)). -/
-noncomputable def ItoProcess.quadraticVariation {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) (ω : Ω) : ℝ :=
+noncomputable def ItoProcessModel.quadraticVariation {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (t : ℝ) (ω : Ω) : ℝ :=
   ∫ s in Set.Icc 0 t, (X.diffusion s ω) ^ 2 ∂MeasureTheory.volume
 
-@[simp] theorem ItoProcess.quadraticVariation_eq_core {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) (ω : Ω) :
+@[simp] theorem ItoProcessModel.quadraticVariation_eq_core {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (t : ℝ) (ω : Ω) :
     X.quadraticVariation t ω = X.toCore.quadraticVariation t ω := rfl
 
 /-- QV is nonneg (integral of nonneg function). -/
-theorem ItoProcess.quadraticVariation_nonneg {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) (ω : Ω) :
+theorem ItoProcessModel.quadraticVariation_nonneg {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (t : ℝ) (ω : Ω) :
     0 ≤ X.quadraticVariation t ω :=
   MeasureTheory.setIntegral_nonneg measurableSet_Icc (fun _s _ => sq_nonneg _)
 
 /-- QV is bounded when diffusion is bounded: [X]_t ≤ Mσ² · t. -/
-theorem ItoProcess.quadraticVariation_le {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
+theorem ItoProcessModel.quadraticVariation_le {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 ≤ t) (ω : Ω) :
     X.quadraticVariation t ω ≤ Mσ ^ 2 * t := by
-  unfold ItoProcess.quadraticVariation
+  unfold ItoProcessModel.quadraticVariation
   -- Pointwise bound: σ(s,ω)² ≤ Mσ² from |σ| ≤ Mσ
   have h_pw : ∀ s, (X.diffusion s ω) ^ 2 ≤ Mσ ^ 2 := by
     intro s; exact sq_le_sq' (neg_le_of_abs_le (hMσ s ω)) (abs_le.mp (hMσ s ω)).2
@@ -100,9 +100,9 @@ theorem ItoProcess.quadraticVariation_le {F : Filtration Ω ℝ}
 /-- QV squared is integrable when diffusion is bounded.
     Uses: QV ≤ Mσ²t (bounded on probability space → integrable).
     Needs measurability of QV (from measurability of set integral of σ²). -/
-theorem ItoProcess.quadraticVariation_sq_integrable {F : Filtration Ω ℝ}
+theorem ItoProcessModel.quadraticVariation_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) {Mσ : ℝ} (_hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
+    (X : ItoProcessModel F μ) {Mσ : ℝ} (_hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (hdiff_jm : Measurable (Function.uncurry X.diffusion))
     (t : ℝ) (_ht : 0 ≤ t) :
     Integrable (fun ω => (X.quadraticVariation t ω) ^ 2) μ := by
@@ -198,7 +198,7 @@ The theorem `ito_process_discrete_qv_L2_convergence` is proved in
 
     We prove the pointwise version: for each i, the increment → 0. -/
 theorem partition_increment_ae_zero {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) (ht : 0 < t) :
+    (X : ItoProcessModel F μ) (t : ℝ) (ht : 0 < t) :
     ∀ᵐ ω ∂μ, ∀ (i_fn : ∀ n, Fin (n + 1)),
       Filter.Tendsto (fun n =>
         |X.process ((↑(i_fn n : ℕ) + 1) * t / ↑(n + 1)) ω -
@@ -530,7 +530,7 @@ theorem L2_zero_ae_subseq [IsProbabilityMeasure μ]
       (∑ Rᵢ)² → 0 · [X]_t² = 0 a.s. -/
 theorem taylor_remainders_ae_tendsto_zero {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (f : ℝ → ℝ → ℝ)
     (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
     {Mf'' : ℝ} (_hMf'' : ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ Mf'')

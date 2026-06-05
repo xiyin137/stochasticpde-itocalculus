@@ -40,7 +40,7 @@ variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
     This uses Mathlib's `continuousOn_primitive_Icc` applied to the
     pathwise integrability from `drift_time_integrable`. -/
 theorem drift_integral_continuousOn {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (ω : Ω)
+    (X : ItoProcessModel F μ) (ω : Ω)
     (T : ℝ) (hT : 0 ≤ T) :
     ContinuousOn (fun t => ∫ s in Icc 0 t, X.drift s ω ∂volume) (Icc 0 T) := by
   exact intervalIntegral.continuousOn_primitive_Icc (X.drift_time_integrable ω T hT)
@@ -52,7 +52,7 @@ theorem drift_integral_continuousOn {F : Filtration Ω ℝ}
     the continuous modification of the stochastic integral from Kolmogorov-Chentsov. -/
 theorem ito_process_continuous_modification {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (T : ℝ) (hT : 0 < T) :
     ∃ X' : ℝ → Ω → ℝ,

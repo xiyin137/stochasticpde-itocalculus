@@ -96,7 +96,7 @@ lemma setIntegral_Icc_split {f : ℝ → ℝ} {a b : ℝ} (ha : 0 ≤ a) (hab : 
     This is a finite intersection of the a.e. sets from `integral_form`. -/
 theorem ito_process_increment_decomp_ae {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (t : ℝ) (ht : 0 < t) (n : ℕ) :
     ∀ᵐ ω ∂μ, ∀ i : Fin (n + 1),
       X.process ((↑(i : ℕ) + 1) * t / ↑(n + 1)) ω -
@@ -143,7 +143,7 @@ theorem ito_process_increment_decomp_ae {F : Filtration Ω ℝ}
 
 /-- The drift increment is bounded: |∫_{tᵢ}^{t_{i+1}} μ ds| ≤ Mμ · Δt. -/
 lemma drift_increment_bound {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     (s u : ℝ) (hsu : s ≤ u) (ω : Ω) :
     |∫ r in Icc s u, X.drift r ω ∂volume| ≤ Mμ * (u - s) := by
@@ -165,7 +165,7 @@ lemma drift_increment_bound {F : Filtration Ω ℝ}
 /-- Sum of squared drift increments is bounded deterministically:
     ∑(ΔDᵢ)² ≤ Mμ² · t · Δt = Mμ² · t² / (n+1). -/
 lemma drift_sq_sum_bound {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     (t : ℝ) (ht : 0 ≤ t) (n : ℕ) (ω : Ω) :
     ∑ i : Fin (n + 1),
@@ -200,7 +200,7 @@ lemma drift_sq_sum_bound {F : Filtration Ω ℝ}
     E[Zᵢ · Zⱼ] = 0 for i < j, where Zₖ = (ΔSIₖ)² - ∫σ²ₖ. -/
 lemma si_compensated_orthogonal_partition {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 ≤ t) (n : ℕ)
     (i j : Fin (n + 1)) (hij : (i : ℕ) < (j : ℕ)) :
@@ -213,7 +213,7 @@ lemma si_compensated_orthogonal_partition {F : Filtration Ω ℝ}
         X.stoch_integral (↑(j : ℕ) * t / ↑(n + 1)) ω) ^ 2 -
        ∫ u in Icc (↑(j : ℕ) * t / ↑(n + 1)) ((↑(j : ℕ) + 1) * t / ↑(n + 1)),
          (X.diffusion u ω) ^ 2 ∂volume) ∂μ = 0 :=
-  ItoProcess.stoch_integral_squared_orthogonal X hMσ _ _ _ _
+  ItoProcessModel.stoch_integral_squared_orthogonal X hMσ _ _ _ _
     (partition_time_nonneg t ht n (i : ℕ))
     (partition_time_mono t ht n (i : ℕ))
     (partition_time_disjoint t ht n i j hij)
@@ -225,7 +225,7 @@ lemma si_compensated_orthogonal_partition {F : Filtration Ω ℝ}
     E[((ΔSIᵢ)² - ∫σ²ᵢ)²] ≤ 8Mσ⁴ · (Δt)². -/
 lemma si_compensated_sq_L2_single {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     ∫ ω,
@@ -302,7 +302,7 @@ lemma si_compensated_sq_L2_single {F : Filtration Ω ℝ}
 /-- The compensated squared SI increment Z(ω) = (SI(u)-SI(s))² - ∫_{[s,u]} σ² is integrable. -/
 private lemma compensated_si_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     Integrable (fun ω =>
       (X.stoch_integral u ω - X.stoch_integral s ω) ^ 2 -
@@ -324,7 +324,7 @@ private lemma compensated_si_sq_integrable {F : Filtration Ω ℝ}
     Dominated by 2(ΔSI)⁴ + 2(Mσ²Δt)² from L⁴ bound. -/
 private lemma compensated_si_sq_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     Integrable (fun ω =>
@@ -396,14 +396,14 @@ private lemma integral_partition_sum_aux (f : ℝ → ℝ) (t : ℝ) (ht : 0 ≤
     [X]_t = ∑ ∫_{tᵢ}^{tᵢ₊₁} σ² ds.
     Requires IntegrableOn for σ² to ensure integral splitting is valid. -/
 lemma qv_partition_sum {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (t : ℝ) (ht : 0 ≤ t) (n : ℕ) (ω : Ω)
     (hf_int : IntegrableOn (fun s => (X.diffusion s ω) ^ 2) (Icc 0 t) volume) :
     X.quadraticVariation t ω =
     ∑ i : Fin (n + 1),
       ∫ s in Icc (↑(i : ℕ) * t / ↑(n + 1)) ((↑(i : ℕ) + 1) * t / ↑(n + 1)),
         (X.diffusion s ω) ^ 2 ∂volume := by
-  unfold ItoProcess.quadraticVariation
+  unfold ItoProcessModel.quadraticVariation
   -- Apply the partition sum auxiliary lemma at k = n+1
   have h := integral_partition_sum_aux (fun s => (X.diffusion s ω) ^ 2) t ht n hf_int (n + 1) le_rfl
   rw [show (↑(n + 1) : ℝ) * t / ↑(n + 1) = t from by field_simp] at h
@@ -441,7 +441,7 @@ lemma integral_sq_sum_orthogonal {m : ℕ}
     Uses orthogonality: E[(∑Zᵢ)²] = ∑E[Zᵢ²] ≤ ∑8Mσ⁴(Δt)² = 8Mσ⁴t²/(n+1). -/
 lemma si_compensated_sum_variance {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 ≤ t) (n : ℕ) :
     ∫ ω,
@@ -457,7 +457,7 @@ lemma si_compensated_sum_variance {F : Filtration Ω ℝ}
      X.stoch_integral (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2 -
     ∫ s in Icc (↑(i : ℕ) * t / ↑(n + 1)) ((↑(i : ℕ) + 1) * t / ↑(n + 1)),
       (X.diffusion s ω) ^ 2 ∂volume with hZ_def
-  -- Integrability of products (sorry for now - needs L4 + measurability infrastructure)
+  -- Integrability of products from L4 bounds and measurability.
   have hZZ_int : ∀ i j : Fin (n + 1), Integrable (fun ω => Z i ω * Z j ω) μ := by
     intro i j
     -- Each Z_k is integrable (hence AEStronglyMeasurable)
@@ -520,7 +520,7 @@ lemma si_compensated_sum_variance {F : Filtration Ω ℝ}
 /-- (SI(u) - SI(s))² is integrable. -/
 private lemma si_increment_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
+    (X : ItoProcessModel F μ) (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     Integrable (fun ω => (X.stoch_integral u ω - X.stoch_integral s ω) ^ 2) μ := by
   have hu := le_trans hs hsu
   apply ((X.stoch_integral_sq_integrable u hu).const_mul 2 |>.add
@@ -538,7 +538,7 @@ private lemma si_increment_sq_integrable {F : Filtration Ω ℝ}
     Strategy: |ΔDᵢ| ≤ Mμ·Δt pointwise, then Cauchy-Schwarz + isometry. -/
 lemma cross_term_L2_bound {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 < t) (n : ℕ) :
@@ -621,7 +621,7 @@ lemma cross_term_L2_bound {F : Filtration Ω ℝ}
         gcongr with i
         -- E[(ΔSIᵢ)²] = E[∫σ²] ≤ Mσ²·Δt by isometry + bound
         simp only [ΔSI]
-        rw [ItoProcess.stoch_integral_isometry X _ _
+        rw [ItoProcessModel.stoch_integral_isometry X _ _
           (partition_time_nonneg t ht.le n _) (partition_time_mono t ht.le n _)]
         calc ∫ ω, ∫ u in Icc _ _, (X.diffusion u ω) ^ 2 ∂volume ∂μ
             ≤ ∫ ω, (Mσ ^ 2 * (t / ↑(n+1))) ∂μ := by
@@ -658,7 +658,7 @@ lemma cross_term_L2_bound {F : Filtration Ω ℝ}
     where C = 3Mμ⁴t⁴ + 12Mμ²Mσ²t³ + 24Mσ⁴t². -/
 theorem ito_qv_L2_bound {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 < t) (n : ℕ) :
@@ -970,7 +970,7 @@ theorem ito_qv_L2_bound {F : Filtration Ω ℝ}
     Follows from `ito_qv_L2_bound` via squeeze_zero. -/
 theorem ito_process_discrete_qv_L2_convergence {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (t : ℝ) (ht : 0 < t) :
@@ -1028,14 +1028,14 @@ private lemma capped_final (T u : ℝ) (huT : u ≤ T) (n : ℕ) :
 
 /-- QV(u) splits along capped partition. -/
 private lemma capped_qv_partition_sum {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (T u : ℝ) (hu : 0 ≤ u) (huT : u ≤ T) (n : ℕ) (ω : Ω)
+    (X : ItoProcessModel F μ) (T u : ℝ) (hu : 0 ≤ u) (huT : u ≤ T) (n : ℕ) (ω : Ω)
     (hf_int : IntegrableOn (fun s => (X.diffusion s ω) ^ 2) (Icc 0 u) volume) :
     X.quadraticVariation u ω =
     ∑ i : Fin (n + 1),
       ∫ s in Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
           (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
         (X.diffusion s ω) ^ 2 ∂volume := by
-  unfold ItoProcess.quadraticVariation
+  unfold ItoProcessModel.quadraticVariation
   have hT := le_trans hu huT
   suffices h : ∀ k : ℕ, k ≤ n + 1 →
       ∫ x in Icc 0 (min (↑k * T / ↑(n + 1)) u),
@@ -1068,7 +1068,7 @@ private lemma capped_qv_partition_sum {F : Filtration Ω ℝ}
 /-- A.e. decomposition of capped process increments: ΔX = ΔD + ΔSI. -/
 private theorem capped_increment_decomp_ae {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (T u : ℝ) (hT : 0 < T) (hu : 0 ≤ u) (_huT : u ≤ T) (n : ℕ) :
+    (X : ItoProcessModel F μ) (T u : ℝ) (hT : 0 < T) (hu : 0 ≤ u) (_huT : u ≤ T) (n : ℕ) :
     ∀ᵐ ω ∂μ, ∀ i : Fin (n + 1),
       X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
       X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω =
@@ -1101,7 +1101,7 @@ set_option maxHeartbeats 400000 in
     E[(∑(ΔX_capped)² - QV(u))²] ≤ C / (n+1) where C = 3Mμ⁴T⁴ + 12Mμ²Mσ²T³ + 24Mσ⁴T². -/
 theorem capped_ito_qv_L2_bound {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (T u : ℝ) (hT : 0 < T) (hu : 0 ≤ u) (huT : u ≤ T) (n : ℕ) :
@@ -1396,7 +1396,7 @@ theorem capped_ito_qv_L2_bound {F : Filtration Ω ℝ}
                 ∑ i : Fin (n + 1), Mσ ^ 2 * (T / ↑(n + 1)) := by
               gcongr with i
               simp only [ΔSI]
-              rw [ItoProcess.stoch_integral_isometry X _ _ (hsc_nn _) (hsc_mono _)]
+              rw [ItoProcessModel.stoch_integral_isometry X _ _ (hsc_nn _) (hsc_mono _)]
               calc ∫ ω, ∫ r in Icc _ _, (X.diffusion r ω) ^ 2 ∂volume ∂μ
                   ≤ ∫ ω, (Mσ ^ 2 * (T / ↑(n + 1))) ∂μ := by
                     apply integral_mono_of_nonneg
@@ -1453,14 +1453,14 @@ theorem capped_ito_qv_L2_bound {F : Filtration Ω ℝ}
           intro i j hij
           rcases Nat.lt_or_gt_of_ne (Fin.val_ne_of_ne hij) with h | h
           · simp only [Z, ΔSI]
-            exact ItoProcess.stoch_integral_squared_orthogonal X hMσ _ _ _ _
+            exact ItoProcessModel.stoch_integral_squared_orthogonal X hMσ _ _ _ _
               (hsc_nn _) (hsc_mono _)
               (by exact_mod_cast capped_disjoint T hT.le u n i j h)
               (hsc_mono _)
           · rw [show (fun ω => Z i ω * Z j ω) = (fun ω => Z j ω * Z i ω) from by
                 ext ω; ring]
             simp only [Z, ΔSI]
-            exact ItoProcess.stoch_integral_squared_orthogonal X hMσ _ _ _ _
+            exact ItoProcessModel.stoch_integral_squared_orthogonal X hMσ _ _ _ _
               (hsc_nn _) (hsc_mono _)
               (by exact_mod_cast capped_disjoint T hT.le u n j i h)
               (hsc_mono _)
@@ -1500,7 +1500,7 @@ theorem capped_ito_qv_L2_bound {F : Filtration Ω ℝ}
 /-- Capped discrete quadratic variation converges to QV(u) in L². -/
 theorem capped_discrete_qv_L2_convergence {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (T u : ℝ) (hT : 0 < T) (hu : 0 ≤ u) (huT : u ≤ T) :
@@ -1531,7 +1531,7 @@ private lemma stoch_integral_increment_L4_integrable_core {F : Filtration Ω ℝ
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     Integrable (fun ω => (X.stoch_integral u ω - X.stoch_integral s ω) ^ 4) μ := by
-  let Xp : ItoProcess F μ := X.toItoProcess R
+  let Xp : ItoProcessModel F μ := X.toItoProcess R
   have hMσp : ∀ t ω, |Xp.diffusion t ω| ≤ Mσ := by
     intro t ω
     change |X.diffusion t ω| ≤ Mσ
@@ -1547,7 +1547,7 @@ private lemma stoch_integral_increment_L4_bound_core {F : Filtration Ω ℝ}
     (s u : ℝ) (hs : 0 ≤ s) (hsu : s ≤ u) :
     ∫ ω, (X.stoch_integral u ω - X.stoch_integral s ω) ^ 4 ∂μ ≤
       3 * Mσ ^ 4 * (u - s) ^ 2 := by
-  let Xp : ItoProcess F μ := X.toItoProcess R
+  let Xp : ItoProcessModel F μ := X.toItoProcess R
   have hMσp : ∀ t ω, |Xp.diffusion t ω| ≤ Mσ := by
     intro t ω
     change |X.diffusion t ω| ≤ Mσ

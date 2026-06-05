@@ -31,8 +31,8 @@ square set-integral factorization (from `quadratic_variation_compensator`).
 
 ## Main Results
 
-* `ItoProcess.compensated_sq_setIntegral_zero` — The conditional isometry
-* `ItoProcess.stoch_integral_squared_orthogonal` — Orthogonality (replaces sorry)
+* `ItoProcessModel.compensated_sq_setIntegral_zero` — The conditional isometry
+* `ItoProcessModel.stoch_integral_squared_orthogonal` — Orthogonality of separated increments
 
 ## References
 
@@ -51,8 +51,8 @@ namespace SPDE
 
 /-- On a set A ∈ F_s, the cross-term SI(s)·(SI(t)-SI(s)) integrates to zero.
     This is the set-integral analogue of the cross-term in `stoch_integral_cross_term`. -/
-theorem ItoProcess.setIntegral_cross_term_zero {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.setIntegral_cross_term_zero {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t)
     (A : Set Ω) (hA : @MeasurableSet Ω (F.σ_algebra s) A) :
     ∫ ω in A, X.stoch_integral s ω * (X.stoch_integral t ω - X.stoch_integral s ω) ∂μ = 0 := by
@@ -97,8 +97,8 @@ theorem ItoProcess.setIntegral_cross_term_zero {F : Filtration Ω ℝ}
     ∫_A (SI(t)-SI(s))² = ∫_A SI(t)² - ∫_A SI(s)²
 
     Follows from the set-integral cross-term vanishing. -/
-theorem ItoProcess.setIntegral_sq_increment_eq_diff {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.setIntegral_sq_increment_eq_diff {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t)
     (A : Set Ω) (hA : @MeasurableSet Ω (F.σ_algebra s) A) :
     ∫ ω in A, (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 ∂μ =
@@ -259,7 +259,7 @@ theorem ItoProcessCore.setIntegral_sq_increment_eq_diff_core {F : Filtration Ω 
     ∫ |SI_n(t)² - SI(t)²| → 0 from L² convergence SI_n → SI.
     Uses Cauchy-Schwarz: |a²-b²| = |a-b|·|a+b|. -/
 private theorem sq_L1_tendsto_of_L2 {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (approx : ℕ → SimpleProcess F)
     (hadapted : ∀ n, ∀ i : Fin (approx n).n,
       @Measurable Ω ℝ (X.BM.F.σ_algebra ((approx n).times i)) _ ((approx n).values i))
@@ -708,7 +708,7 @@ private theorem diffusion_integral_L1_tendsto_core {F : Filtration Ω ℝ}
     ≤ δₙ(ω) + 2Mσ√t·√δₙ(ω) where δₙ = ∫(Hₙ-σ)².
     Then E[δₙ] → 0 and E[√δₙ] ≤ √E[δₙ] → 0 by Jensen. -/
 private theorem diffusion_integral_L1_tendsto {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (approx : ℕ → SimpleProcess F)
     (hbdd : ∀ n, ∀ i : Fin (approx n).n, ∃ C : ℝ, ∀ ω, |(approx n).values i ω| ≤ C)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
@@ -1769,8 +1769,8 @@ private lemma tendsto_setIntegral_of_L1 (f : ℕ → Ω → ℝ) (g : Ω → ℝ
     For each approximation Hₙ, the simple process version holds by
     `simple_compensated_sq_setIntegral_zero`. The convergence uses
     L¹ convergence of the compensated square. -/
-theorem ItoProcess.compensated_sq_setIntegral_zero {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.compensated_sq_setIntegral_zero {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s₂ t₂ : ℝ) (hs₂ : 0 ≤ s₂) (hst₂ : s₂ ≤ t₂)
     (A : Set Ω) (hA : @MeasurableSet Ω (F.σ_algebra s₂) A) :
@@ -2112,8 +2112,8 @@ theorem ItoProcessCore.compensated_sq_setIntegral_zero_core {F : Filtration Ω �
     **Proof**: Decompose E[Z₁·Z₂] = E[Δ₁²·Z₂] - E[Q₁·Z₂].
     - E[Δ₁²·Z₂] = 0: Δ₁² is F_{s₂}-measurable, conditional isometry gives ∫_A Z₂ = 0.
     - E[Q₁·Z₂] = 0: Approximate Q₁ by F_{s₂}-measurable Q₁ₙ from simple processes. -/
-theorem ItoProcess.stoch_integral_squared_orthogonal {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.stoch_integral_squared_orthogonal {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s₁ t₁ s₂ t₂ : ℝ)
     (hs₁ : 0 ≤ s₁) (hst₁ : s₁ ≤ t₁) (ht₁s₂ : t₁ ≤ s₂) (hst₂ : s₂ ≤ t₂) :

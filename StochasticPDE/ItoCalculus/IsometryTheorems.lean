@@ -10,20 +10,20 @@ import StochasticPDE.ItoCalculus.RemainderIntegrability
 import Mathlib.MeasureTheory.Function.ConditionalExpectation.PullOut
 
 /-!
-# Itô Isometry and Orthogonality Theorems for ItoProcess
+# Itô Isometry and Orthogonality Theorems for ItoProcessModel
 
 Proves the Itô isometry and compensated squared increment orthogonality
 as theorems derived from the L² limit construction, not as structure fields.
 
 ## Main results
 
-* `ItoProcess.stoch_integral_isometry_base` — Base isometry:
+* `ItoProcessModel.stoch_integral_isometry_base` — Base isometry:
     E[SI(t)²] = E[∫₀ᵗ σ² ds]
 
-* `ItoProcess.stoch_integral_cross_term` — Cross term:
+* `ItoProcessModel.stoch_integral_cross_term` — Cross term:
     E[SI(t)·SI(s)] = E[SI(s)²] for s ≤ t
 
-* `ItoProcess.stoch_integral_isometry` — Increment isometry:
+* `ItoProcessModel.stoch_integral_isometry` — Increment isometry:
     E[|SI(t)-SI(s)|²] = E[∫_s^t σ² du]
 
 * Integrability infrastructure (`si_increment_sq_integrable'`, `compensated_sq_integrable'`,
@@ -48,8 +48,8 @@ namespace SPDE
     2. `sq_integral_tendsto_of_L2_tendsto` gives ∫ SI_n² → ∫ SI²
     3. Isometry convergence construction data gives ∫ SI_n² → ∫∫ σ²
     4. By uniqueness of limits: ∫ SI² = ∫∫ σ² -/
-theorem ItoProcess.stoch_integral_isometry_base {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.stoch_integral_isometry_base {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (t : ℝ) (ht : 0 ≤ t) :
     ∫ ω, (X.stoch_integral t ω) ^ 2 ∂μ =
     ∫ ω, (∫ s in Icc 0 t, (X.diffusion s ω) ^ 2 ∂volume) ∂μ := by
@@ -139,8 +139,8 @@ theorem integral_mul_eq_zero_of_setIntegral_eq_zero'
 
     The increment SI(t)-SI(s) is orthogonal to SI(s) by the martingale property:
     ∫_A SI(t) = ∫_A SI(s) for all A ∈ F_s implies E[(SI(t)-SI(s))·SI(s)] = 0. -/
-theorem ItoProcess.stoch_integral_cross_term {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.stoch_integral_cross_term {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     ∫ ω, X.stoch_integral t ω * X.stoch_integral s ω ∂μ =
     ∫ ω, (X.stoch_integral s ω) ^ 2 ∂μ := by
@@ -228,8 +228,8 @@ lemma setIntegral_Icc_split' {f : ℝ → ℝ} {a b : ℝ} (ha : 0 ≤ a) (hab :
     Proof: Expand (SI(t)-SI(s))² = SI(t)² - 2·SI(t)·SI(s) + SI(s)²,
     use base isometry + cross term, then split integrals using
     diffusion regularity conditions. -/
-theorem ItoProcess.stoch_integral_isometry {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem ItoProcessModel.stoch_integral_isometry {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     ∫ ω, (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 ∂μ =
     ∫ ω, (∫ u in Icc s t, (X.diffusion u ω) ^ 2 ∂volume) ∂μ := by
@@ -305,7 +305,7 @@ theorem ItoProcess.stoch_integral_isometry {F : Filtration Ω ℝ}
 
 /-- ω ↦ ∫_{s}^{t} σ(u,ω)² du is integrable over Ω. -/
 lemma diffusion_sq_interval_integrable {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
+    (X : ItoProcessModel F μ) (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     Integrable (fun ω => ∫ u in Icc s t, (X.diffusion u ω) ^ 2 ∂volume) μ := by
   have ht : 0 ≤ t := le_trans hs hst
   have heq : (fun ω => ∫ u in Icc s t, (X.diffusion u ω) ^ 2 ∂volume) =
@@ -319,7 +319,7 @@ lemma diffusion_sq_interval_integrable {F : Filtration Ω ℝ}
 
 /-- (SI(t)-SI(s))² is integrable. -/
 lemma si_increment_sq_integrable' {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     Integrable (fun ω => (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2) μ := by
   have ht : 0 ≤ t := le_trans hs hst
@@ -342,7 +342,7 @@ lemma si_increment_sq_integrable' {F : Filtration Ω ℝ}
 
 /-- The compensated squared increment Z = Δ² - ∫σ² is integrable. -/
 lemma compensated_sq_integrable' {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     Integrable (fun ω =>
       (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 -
@@ -352,7 +352,7 @@ lemma compensated_sq_integrable' {F : Filtration Ω ℝ}
 
 /-- ∫σ² is bounded: |∫_{s}^{t} σ²| ≤ Mσ²(t-s). -/
 lemma diffusion_sq_integral_bound {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hst : s ≤ t)
     (ω : Ω) :
@@ -369,10 +369,26 @@ lemma diffusion_sq_integral_bound {F : Filtration Ω ℝ}
     _ = Mσ ^ 2 * (t - s) := by
         rw [setIntegral_const, smul_eq_mul, Real.volume_real_Icc_of_le hst, mul_comm]
 
+/-- The bounded-diffusion consequence of the increment Itô isometry. -/
+theorem stoch_integral_increment_L2_bound {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
+    {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
+    (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
+    ∫ ω, (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 ∂μ ≤
+      Mσ ^ 2 * (t - s) := by
+  rw [X.stoch_integral_isometry s t hs hst]
+  exact (integral_mono_of_nonneg
+    (ae_of_all _ fun ω => integral_nonneg_of_ae
+      (ae_of_all _ fun u => sq_nonneg (X.diffusion u ω)))
+    (integrable_const _)
+    (ae_of_all _ fun ω => (le_abs_self _).trans
+      (diffusion_sq_integral_bound X hMσ s t hst ω))).trans_eq
+    (by simp)
+
 /-- Z² is integrable with bounded diffusion.
     Uses: Z = Δ² - Q, so Z² ≤ 2Δ⁴ + 2Q². Δ⁴ integrable from QuarticBound, Q bounded. -/
 lemma compensated_sq_sq_integrable' {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     Integrable (fun ω =>
@@ -770,7 +786,7 @@ lemma ItoProcessCore.compensated_sq_sq_integrable_core_ofRegularity {F : Filtrat
     Integrable (fun ω =>
       ((X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 -
        ∫ u in Icc s t, (X.diffusion u ω) ^ 2 ∂volume) ^ 2) μ := by
-  let Xp : ItoProcess F μ := X.toItoProcess R
+  let Xp : ItoProcessModel F μ := X.toItoProcess R
   have hMσp : ∀ t ω, |Xp.diffusion t ω| ≤ Mσ := by
     intro t' ω
     change |X.diffusion t' ω| ≤ Mσ

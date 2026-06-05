@@ -21,7 +21,7 @@ This file proves E[(∫σ dW)⁴] ≤ 3Mσ⁴(t-s)² for bounded integrands.
 ## Key Results
 
 * `quartic_sum_bound` — E[(Σ Hᵢ ΔWᵢ)⁴] ≤ 3M⁴(Σ Δtᵢ)² for bounded Hᵢ
-* `stoch_integral_increment_L4_bound_proof` — The L4 bound for ItoProcess stochastic integrals
+* `stoch_integral_increment_L4_bound_proof` — The L4 bound for ItoProcessModel stochastic integrals
 
 ## Mathematical Proof (Induction)
 
@@ -818,7 +818,7 @@ private lemma clamp_contraction_sq (M x y : ℝ) (hM : 0 ≤ M) (hy : |y| ≤ M)
 
 theorem stoch_integral_bounded_approx {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ_nn : 0 ≤ Mσ) (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ) :
     ∃ (approx : ℕ → SimpleProcess F),
       (∀ n, ∀ i : Fin (approx n).n,
@@ -1561,7 +1561,7 @@ theorem integrable_pow4_of_L2_convergence
   rw [h_convert]
   exact lt_of_le_of_lt h_lint_le ENNReal.ofReal_lt_top
 
-/-! ## Transfer to ItoProcess stochastic integral
+/-! ## Transfer to ItoProcessModel stochastic integral
 
 The proof strategy for transferring the quartic bound from simple processes to the
 Itô integral uses the three helper lemmas above:
@@ -1578,7 +1578,7 @@ the individual convergences at t and s via (a-b)² ≤ 2a² + 2b².
     Delegates to `integrable_pow4_of_L2_convergence` with the same setup as the bound proof. -/
 theorem stoch_integral_increment_L4_integrable_proof {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     Integrable (fun ω => (X.stoch_integral t ω - X.stoch_integral s ω)^4) μ := by
@@ -1696,7 +1696,7 @@ theorem stoch_integral_increment_L4_integrable_proof {F : Filtration Ω ℝ}
     4. Transfer via Fatou (integral_pow4_le_of_L2_convergence) -/
 theorem stoch_integral_increment_L4_bound_proof {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) :
     ∫ ω, (X.stoch_integral t ω - X.stoch_integral s ω)^4 ∂μ ≤

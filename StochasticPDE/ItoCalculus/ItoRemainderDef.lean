@@ -8,7 +8,7 @@ import StochasticPDE.ItoCalculus.ItoProcessCore
 /-!
 # Itô Remainder Definition
 
-The Itô formula remainder `itoRemainder` is the stochastic integral part of the
+The Itô formula remainder `itoRemainderModel` is the stochastic integral part of the
 Itô decomposition:
 
   M_t = f(t, X_t) - f(0, X_0) - ∫₀ᵗ [∂_t f + ∂_x f · μ + ½∂²_x f · σ²] ds
@@ -40,8 +40,8 @@ noncomputable def itoRemainderCore {F : Filtration Ω ℝ}
     M_t = f(t, X_t) - f(0, X_0) - ∫₀ᵗ [∂_t f + ∂_x f · μ + ½∂²_x f · σ²] ds
 
     This is the process that the Itô formula asserts is a martingale. -/
-noncomputable def itoRemainder {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ) (t : ℝ) (ω : Ω) : ℝ :=
+noncomputable def itoRemainderModel {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ) (t : ℝ) (ω : Ω) : ℝ :=
   f t (X.process t ω) - f 0 (X.process 0 ω) -
   ∫ s in Set.Icc 0 t,
     (deriv (fun u => f u (X.process s ω)) s +
@@ -49,7 +49,7 @@ noncomputable def itoRemainder {F : Filtration Ω ℝ}
      (1/2) * deriv (deriv (fun x => f s x)) (X.process s ω) * (X.diffusion s ω)^2) ∂volume
 
 @[simp] theorem itoRemainder_eq_core {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ) (t : ℝ) (ω : Ω) :
-    itoRemainder X f t ω = itoRemainderCore X.toCore f t ω := rfl
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ) (t : ℝ) (ω : Ω) :
+    itoRemainderModel X f t ω = itoRemainderCore X.toCore f t ω := rfl
 
 end SPDE

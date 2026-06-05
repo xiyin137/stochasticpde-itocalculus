@@ -10,20 +10,17 @@ import StochasticPDE.ItoCalculus.ItoIntegralProperties
 import StochasticPDE.ItoCalculus.QVConvergence
 import StochasticPDE.ItoCalculus.WeightedQVBound
 import StochasticPDE.ItoCalculus.RemainderIntegrability
-import Mathlib.Analysis.Calculus.Taylor
 
 /-!
-# Itô Formula Proof Infrastructure
-
-This file provides the proof of the Itô formula martingale property (part ii).
+# Itô Formula Analytic Infrastructure
 
 ## Strategy
 
-The key theorem `ito_formula_martingale` shows that the stochastic integral remainder
-M_t = f(t, X_t) - f(0, X_0) - ∫₀ᵗ [generalized drift] ds is a martingale.
-
-**Proof approach**: Show M_t is an L² limit of simple stochastic integrals,
-then apply `ito_integral_martingale_setIntegral`.
+The theorem `si_increment_L2_convergence` identifies the Itô remainder as the
+`L²` limit of left-point stochastic sums. `itoRemainder_adapted` obtains
+adaptedness from the same approximation. The public martingale theorem is now
+the generic martingale theorem for `TextbookStochasticIntegral`, so no separate
+term-by-term martingale proof lives here.
 
 For partition 0 = t₀ < t₁ < ... < tₙ = T, construct simple process:
   H_n(s) = ∂_x f(tᵢ, X_{tᵢ}) · σ_{tᵢ}  on [tᵢ, tᵢ₊₁)
@@ -38,9 +35,9 @@ Error decomposition:
 
 ## Main results
 
-- `itoPartitionProcess`: construction of approximating simple process
-- `ito_formula_L2_convergence`: the L² convergence estimate
-- `ito_formula_martingale`: the martingale property
+- `siIncrementApprox`: left-point stochastic sums
+- `si_increment_L2_convergence`: convergence to the Itô remainder in `L²`
+- `itoRemainder_adapted`: adaptedness of the limiting remainder
 -/
 
 open MeasureTheory ProbabilityTheory Real Filter Finset
@@ -52,81 +49,74 @@ namespace SPDE
 
 variable {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
 
-/-! ## Taylor expansion bound for C² functions
-
-Second-order Taylor: f(x) = f(a) + f'(a)(x-a) + ½f''(ξ)(x-a)² for some ξ.
-We use the Lagrange form remainder bound from Mathlib. -/
-
-/-- Second-order Taylor bound: for C² function f on [a, b],
-    |f(b) - f(a) - f'(a)(b-a)| ≤ M · (b-a)² where M bounds |f''|.
-
-    This is `taylor_mean_remainder_bound` from Mathlib with n=1. -/
-theorem taylor_second_order_bound {f : ℝ → ℝ} {a b : ℝ} (hab : a ≤ b)
-    (hf : ContDiffOn ℝ 2 f (Set.Icc a b)) {M : ℝ}
-    (hM : ∀ y ∈ Set.Icc a b, ‖iteratedDerivWithin 2 f (Set.Icc a b) y‖ ≤ M) :
-    ‖f b - taylorWithinEval f 1 (Set.Icc a b) a b‖ ≤ M * (b - a) ^ 2 := by
-  have h := taylor_mean_remainder_bound hab hf (Set.right_mem_Icc.mpr hab) hM
-  simp only [show (1 : ℕ) + 1 = 2 from rfl, Nat.factorial_one, Nat.cast_one, div_one] at h
-  exact h
-
-/-- The 1st-order Taylor polynomial of f at a evaluated at b equals f(a) + f'(a)(b-a). -/
-theorem taylorWithinEval_one {f : ℝ → ℝ} {a b : ℝ} {s : Set ℝ} :
-    taylorWithinEval f 1 s a b = f a + derivWithin f s a * (b - a) := by
-  rw [taylor_within_apply]
-  simp [Finset.sum_range_succ]
-  ring
+/-- Analytic regularity used by the bounded-coefficient Itô formula proof. -/
+structure ItoFormulaRegularity {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ) : Prop where
+  time_differentiable : ∀ x, Differentiable ℝ (fun t => f t x)
+  space_contDiff : ∀ t, ContDiff ℝ 2 (fun x => f t x)
+  diffusion_bounded : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M
+  drift_bounded : ∃ M : ℝ, ∀ t ω, |X.drift t ω| ≤ M
+  space_deriv_bounded : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M
+  space_second_deriv_bounded :
+    ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M
+  time_deriv_bounded : ∃ M : ℝ, ∀ t x, |deriv (fun s => f s x) t| ≤ M
+  time_deriv_continuous :
+    Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1)
+  space_deriv_continuous :
+    Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2)
+  space_second_deriv_continuous :
+    Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2)
 
 /-- Derivative of a C² function is continuous. -/
 theorem contDiff_two_deriv_continuous {f : ℝ → ℝ}
     (hf : ContDiff ℝ 2 f) : Continuous (deriv f) :=
   ((contDiff_succ_iff_deriv (n := 1)).mp hf).2.2.continuous
 
-/-- Bound on integral of bounded function over [0, u] ⊂ [0, T]. -/
-private lemma integral_abs_le_of_bdd (g : ℝ → ℝ) (C : ℝ) (hC : 0 ≤ C)
-    (hg : ∀ s, ‖g s‖ ≤ C) (u T : ℝ) (hu : 0 ≤ u) (huT : u ≤ T) :
-    ‖∫ s in Set.Icc 0 u, g s ∂volume‖ ≤ C * T := by
-  have h_meas : volume (Set.Icc (0 : ℝ) u) < ⊤ := by
-    rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top
-  calc ‖∫ s in Set.Icc 0 u, g s ∂volume‖
-      ≤ C * (volume (Set.Icc (0 : ℝ) u)).toReal :=
-        norm_setIntegral_le_of_norm_le_const h_meas (fun s _ => hg s)
-    _ = C * u := by
-        rw [Real.volume_Icc, sub_zero, ENNReal.toReal_ofReal hu]
-    _ ≤ C * T := by nlinarith
-
-/-- Bound on |Σ cᵢ · dᵢ| when |cᵢ| ≤ C and dᵢ ≥ 0: |Σ cᵢ dᵢ| ≤ C · Σ dᵢ.
-    Used for sums like |Σ ½f'' · ΔX²| ≤ ½Mf'' · Sk. -/
-private lemma abs_sum_mul_le_of_abs_le_nonneg {ι : Type*} {s : Finset ι}
-    {c : ι → ℝ} {d : ι → ℝ} {C : ℝ} (_hC : 0 ≤ C)
-    (hc : ∀ i ∈ s, |c i| ≤ C) (hd : ∀ i ∈ s, 0 ≤ d i) :
-    |∑ i ∈ s, c i * d i| ≤ C * ∑ i ∈ s, d i := by
-  have h1 : |∑ i ∈ s, c i * d i| ≤ ∑ i ∈ s, |c i * d i| :=
-    Finset.abs_sum_le_sum_abs (fun i => c i * d i) s
-  have h2 : ∀ i ∈ s, |c i * d i| ≤ C * d i := fun i hi => by
-    rw [abs_mul, abs_of_nonneg (hd i hi)]
-    exact mul_le_mul_of_nonneg_right (hc i hi) (hd i hi)
-  have h3 : ∑ i ∈ s, |c i * d i| ≤ ∑ i ∈ s, C * d i :=
-    Finset.sum_le_sum h2
-  have h4 : ∑ i ∈ s, C * d i = C * ∑ i ∈ s, d i :=
-    (Finset.mul_sum s (fun i => d i) C).symm
-  linarith
+/-- The uniform partition time, capped at the evaluation time. -/
+private def cappedPartitionTime (T : ℝ) (n : ℕ) (i u : ℝ) : ℝ :=
+  min (i * T / ((n + 1 : ℕ) : ℝ)) u
 
 /-- min(·, c) is non-expansive: min b c - min a c ≤ b - a when a ≤ b -/
 private lemma min_sub_min_le_sub {a b c : ℝ} (h : a ≤ b) :
     min b c - min a c ≤ b - a := by
   simp only [min_def]; split_ifs <;> linarith
 
-/-- MVT bound: f Lipschitz in time direction -/
-private lemma time_lipschitz {f : ℝ → ℝ → ℝ} {Mft : ℝ}
-    (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
-    (hMft : ∀ t x, |deriv (fun s => f s x) t| ≤ Mft) (a b y : ℝ) :
-    |f a y - f b y| ≤ Mft * |a - b| := by
-  have := Convex.norm_image_sub_le_of_norm_deriv_le
-    (fun t _ => (hf_t y) t)
-    (fun t _ => by rw [Real.norm_eq_abs]; exact hMft t y)
-    convex_univ (Set.mem_univ a) (Set.mem_univ b)
-  rw [Real.norm_eq_abs, Real.norm_eq_abs] at this
-  rwa [abs_sub_comm (f b y), abs_sub_comm b] at this
+/-- Geometry of one cell in a uniform partition capped at `u`. -/
+private lemma capped_partition_cell_geometry {T u : ℝ} {N : ℕ}
+    (hT : 0 < T) (hu : 0 ≤ u) (hN : 0 < N) (i : Fin N) :
+    let lo := min ((i : ℝ) * T / (N : ℝ)) u
+    let hi := min (((i : ℝ) + 1) * T / (N : ℝ)) u
+    lo ≤ hi ∧ 0 ≤ lo ∧ hi ≤ u ∧ hi - lo ≤ T / (N : ℝ) ∧
+      Set.Icc lo hi ⊆ Set.Icc 0 u := by
+  dsimp only
+  have hN_real : 0 < (N : ℝ) := Nat.cast_pos.mpr hN
+  have hi_le : (i : ℝ) * T / (N : ℝ) ≤ ((i : ℝ) + 1) * T / (N : ℝ) :=
+    div_le_div_of_nonneg_right
+      (mul_le_mul_of_nonneg_right (by linarith) hT.le) hN_real.le
+  have hτ_le : min ((i : ℝ) * T / (N : ℝ)) u ≤
+      min (((i : ℝ) + 1) * T / (N : ℝ)) u :=
+    min_le_min hi_le le_rfl
+  have hτ_lo_nn : 0 ≤ min ((i : ℝ) * T / (N : ℝ)) u :=
+    le_min (by positivity) hu
+  have hτ_hi_le_u := min_le_right (((i : ℝ) + 1) * T / (N : ℝ)) u
+  have hstep : (((i : ℝ) + 1) * T / (N : ℝ)) -
+      (i : ℝ) * T / (N : ℝ) = T / (N : ℝ) := by ring
+  have hwidth : min (((i : ℝ) + 1) * T / (N : ℝ)) u -
+      min ((i : ℝ) * T / (N : ℝ)) u ≤ T / (N : ℝ) :=
+    (min_sub_min_le_sub hi_le).trans_eq hstep
+  exact ⟨hτ_le, hτ_lo_nn, hτ_hi_le_u, hwidth,
+    Set.Icc_subset_Icc hτ_lo_nn hτ_hi_le_u⟩
+
+/-- A continuous real-valued path on `[0,u]` has a positive uniform absolute bound. -/
+private lemma exists_pos_abs_bound_on_Icc {g : ℝ → ℝ} {u : ℝ}
+    (hg : ContinuousOn g (Set.Icc 0 u)) :
+    ∃ R : ℝ, 0 < R ∧ ∀ s ∈ Set.Icc (0 : ℝ) u, |g s| ≤ R := by
+  obtain ⟨R₀, hR₀⟩ :=
+    (isCompact_Icc.image_of_continuousOn hg).isBounded.subset_closedBall 0
+  exact ⟨max R₀ 1, by positivity, fun s hs => by
+    have := hR₀ ⟨s, hs, rfl⟩
+    rw [Metric.mem_closedBall, dist_zero_right] at this
+    exact (Real.norm_eq_abs _ ▸ this).trans (le_max_left _ _)⟩
 
 /-! ## Integral infrastructure for Riemann sum convergence -/
 
@@ -247,6 +237,14 @@ private lemma sum_capped_partition_widths {n : ℕ} {T u : ℝ}
     exact min_eq_right huT
   rw [h0, hn, sub_zero]
 
+/-- The mesh of a uniform partition tends to zero. -/
+private lemma uniform_mesh_tendsto_zero (T : ℝ) :
+    Filter.Tendsto (fun n : ℕ => T / ((n : ℝ) + 1)) atTop (nhds 0) := by
+  simpa only [mul_zero] using
+    (tendsto_const_nhds (x := T)).mul
+      (tendsto_one_div_add_atTop_nhds_zero_nat (𝕜 := ℝ))
+      |>.congr (fun n => by simp [mul_comm T, div_eq_mul_inv])
+
 /-- Partition error bound: if each sub-integral is within C·Δτᵢ of the corresponding cᵢ,
     then the total error |∫g - Σcᵢ| ≤ C·u. Abstracts the common pattern in E1 and E2. -/
 private lemma partition_error_bound {g : ℝ → ℝ} {n : ℕ} {T u C : ℝ}
@@ -272,137 +270,399 @@ private lemma partition_error_bound {g : ℝ → ℝ} {n : ℕ} {T u C : ℝ}
         rw [← Finset.mul_sum]
         exact congrArg (C * ·) (sum_capped_partition_widths hT hu huT)
 
-/-! ## Construction of partition simple process -/
+/-- Error of replacing a bounded continuous coefficient by its left endpoint
+value while leaving an integrable weight exact on each partition cell. -/
+private noncomputable def weightedRiemannError
+    (c a : ℝ → Ω → ℝ) (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  (∫ s in Set.Icc 0 u, c s ω * a s ω ∂volume) -
+    ∑ i : Fin (n + 1),
+      c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω *
+        ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          a s ω ∂volume
 
-/-- For a partition of [0, T] into n equal parts, the partition time for index i. -/
-def partitionTime (T : ℝ) (n : ℕ) (i : ℕ) : ℝ := ↑i * T / ↑n
+/-- An a.e. uniformly bounded error that tends to zero a.e. tends to zero in
+`L²`; square-integrability of every term is returned for later composition. -/
+private theorem ae_bounded_error_L2
+    [IsProbabilityMeasure μ]
+    (e : ℕ → Ω → ℝ) (C : ℝ)
+    (he : ∀ n, AEStronglyMeasurable (e n) μ)
+    (hbound : ∀ᵐ ω ∂μ, ∀ n, |e n ω| ≤ C)
+    (htend : ∀ᵐ ω ∂μ, Filter.Tendsto (fun n => e n ω) atTop (nhds 0)) :
+    (∀ n, Integrable (fun ω => (e n ω) ^ 2) μ) ∧
+      Filter.Tendsto (fun n => ∫ ω, (e n ω) ^ 2 ∂μ) atTop (nhds 0) := by
+  have hint : ∀ n, Integrable (fun ω => (e n ω) ^ 2) μ := by
+    intro n
+    exact (integrable_const (C ^ 2)).mono' ((he n).pow 2)
+      (hbound.mono fun ω hω => by
+        rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
+        exact sq_le_sq' (neg_le_of_abs_le (hω n)) (abs_le.mp (hω n)).2)
+  refine ⟨hint, ?_⟩
+  refine fatou_squeeze_tendsto_zero_ae
+    (g := fun _ _ => C ^ 2) (G := fun _ => C ^ 2)
+    (fun n ω => sq_nonneg _) (fun n ω => sq_nonneg _) ?_ ?_
+    (ae_of_all _ fun _ => tendsto_const_nhds) hint
+    (fun _ => integrable_const _) (integrable_const _) tendsto_const_nhds
+  · filter_upwards [hbound] with ω hω
+    intro n
+    exact sq_le_sq' (neg_le_of_abs_le (hω n)) (abs_le.mp (hω n)).2
+  · filter_upwards [htend] with ω hω
+    simpa only [zero_pow (by norm_num : 2 ≠ 0)] using hω.pow 2
 
-/-- Partition times are nonneg when T ≥ 0. -/
-theorem partitionTime_nonneg {T : ℝ} {n : ℕ} (hT : 0 ≤ T) (hn : 0 < n) (i : ℕ) :
-    0 ≤ partitionTime T n i := by
-  unfold partitionTime; positivity
+/-- Package an a.e. bounded approximation error into target measurability and
+`L²` convergence. -/
+private theorem approximation_error_L2
+    [IsProbabilityMeasure μ]
+    (target : Ω → ℝ) (approx : ℕ → Ω → ℝ) (C : ℝ)
+    (happrox : ∀ n, AEStronglyMeasurable (approx n) μ)
+    (hbound : ∀ᵐ ω ∂μ, ∀ n, |target ω - approx n ω| ≤ C)
+    (htend : ∀ᵐ ω ∂μ,
+      Filter.Tendsto (fun n => target ω - approx n ω) atTop (nhds 0)) :
+    AEStronglyMeasurable target μ ∧
+      (∀ n, AEStronglyMeasurable (fun ω => target ω - approx n ω) μ) ∧
+      (∀ n, Integrable (fun ω => (target ω - approx n ω) ^ 2) μ) ∧
+      Filter.Tendsto
+        (fun n => ∫ ω, (target ω - approx n ω) ^ 2 ∂μ) atTop (nhds 0) := by
+  have htarget : AEStronglyMeasurable target μ :=
+    aestronglyMeasurable_of_tendsto_ae (u := atTop) happrox
+      (htend.mono fun ω hω => by
+        have h := (tendsto_const_nhds (x := target ω)).sub hω
+        simpa only [sub_zero] using h.congr (fun n => by ring))
+  have herr : ∀ n,
+      AEStronglyMeasurable (fun ω => target ω - approx n ω) μ :=
+    fun n => htarget.sub (happrox n)
+  exact ⟨htarget, herr, ae_bounded_error_L2 _ C herr hbound htend⟩
 
-/-- Partition times are monotone when T ≥ 0. -/
-theorem partitionTime_mono {T : ℝ} {n : ℕ} (hT : 0 ≤ T) (hn : 0 < n) {i j : ℕ} (hij : i ≤ j) :
-    partitionTime T n i ≤ partitionTime T n j := by
-  unfold partitionTime
-  apply div_le_div_of_nonneg_right _ (Nat.cast_pos.mpr hn).le
-  exact mul_le_mul_of_nonneg_right (Nat.cast_le.mpr hij) hT
+/-- Weighted left-endpoint Riemann errors converge to zero in `L²`.
 
-/-- Partition times are strictly monotone when T > 0. -/
-theorem partitionTime_strictMono {T : ℝ} {n : ℕ} (hT : 0 < T) (hn : 0 < n)
-    {i j : ℕ} (hij : i < j) :
-    partitionTime T n i < partitionTime T n j := by
-  unfold partitionTime
-  apply div_lt_div_of_pos_right _ (Nat.cast_pos.mpr hn)
-  exact mul_lt_mul_of_pos_right (Nat.cast_lt.mpr hij) hT
-
-/-- Partition time at n equals T. -/
-theorem partitionTime_n {T : ℝ} {n : ℕ} (hn : 0 < n) :
-    partitionTime T n n = T := by
-  unfold partitionTime; field_simp
-
-/-- The time step T/n. -/
-theorem partitionTime_step {T : ℝ} {n : ℕ} (_hn : 0 < n) (i : ℕ) :
-    partitionTime T n (i + 1) - partitionTime T n i = T / ↑n := by
-  unfold partitionTime
-  rw [Nat.cast_succ, add_mul, one_mul, add_div, add_sub_cancel_left]
-
-/-- Construct the approximating simple process for the Itô formula.
-
-    For a uniform partition of [0, T] with n intervals, the simple process
-    has values ∂_x f(tᵢ, X_{tᵢ}) · σ_{tᵢ} on [tᵢ, tᵢ₊₁).
-
-    We need n+1 partition points for n intervals. -/
-def itoPartitionProcess {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (T : ℝ) (hT : 0 < T) (n : ℕ) (hn : 0 < n) : SimpleProcess F where
-  n := n + 1
-  times i := partitionTime T n (i : ℕ)
-  values i ω :=
-    deriv (fun x => f (partitionTime T n (i : ℕ)) x) (X.process (partitionTime T n (i : ℕ)) ω) *
-    X.diffusion (partitionTime T n (i : ℕ)) ω
-  increasing := by
-    intro i j hij
-    exact partitionTime_strictMono hT hn (by exact hij)
-  adapted := by
+The coefficient is bounded and pathwise continuous; the weight need only be
+bounded, jointly measurable, and pathwise integrable. -/
+private theorem weightedRiemannError_L2_convergence
+    [IsProbabilityMeasure μ]
+    (c a : ℝ → Ω → ℝ) (Cc Ca T u : ℝ)
+    (hCc : 0 ≤ Cc) (hCa : 0 ≤ Ca)
+    (hc_bdd : ∀ s ω, |c s ω| ≤ Cc)
+    (ha_bdd : ∀ s ω, |a s ω| ≤ Ca)
+    (hc_meas : ∀ s, Measurable (c s))
+    (ha_joint : Measurable (Function.uncurry a))
+    (hca_int : ∀ᵐ ω ∂μ,
+      IntegrableOn (fun s => c s ω * a s ω) (Set.Icc 0 u) volume)
+    (ha_int : ∀ ω, IntegrableOn (fun s => a s ω) (Set.Icc 0 u) volume)
+    (hc_cont : ∀ᵐ ω ∂μ, ContinuousOn (fun s => c s ω) (Set.Icc 0 u))
+    (hT : 0 < T) (hu : 0 ≤ u) (huT : u ≤ T) :
+    (∀ n, AEStronglyMeasurable (weightedRiemannError c a T n u) μ) ∧
+      (∀ n, Integrable (fun ω => (weightedRiemannError c a T n u ω) ^ 2) μ) ∧
+      Filter.Tendsto
+        (fun n => ∫ ω, (weightedRiemannError c a T n u ω) ^ 2 ∂μ)
+        atTop (nhds 0) := by
+  have hsum_sm : ∀ n, StronglyMeasurable (fun ω =>
+      ∑ i : Fin (n + 1),
+        c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω *
+          ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+            a s ω ∂volume) := by
+    intro n
+    apply Measurable.stronglyMeasurable
+    apply Finset.measurable_sum
+    intro i _
+    exact (hc_meas _).mul
+      ((ha_joint.stronglyMeasurable.integral_prod_left'
+        (μ := volume.restrict (Set.Icc _ _))).measurable)
+  have error_bound : ∀ n (ω : Ω),
+      IntegrableOn (fun s => c s ω * a s ω) (Set.Icc 0 u) volume →
+      ∀ D : ℝ, 0 ≤ D →
+      (∀ i : Fin (n + 1), ∀ s ∈ Set.Icc
+        (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+        (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+        |c s ω - c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω| ≤ D) →
+      |weightedRiemannError c a T n u ω| ≤ D * Ca * u := by
+    intro n ω hca D hD hdiff
+    apply partition_error_bound hca (mul_nonneg hD hCa) hT hu huT
     intro i
-    have hderiv_cont : Continuous (deriv (fun x => f (partitionTime T n (i : ℕ)) x)) :=
-      contDiff_two_deriv_continuous (hf_x _)
-    have hX_meas : Measurable (X.process (partitionTime T n (i : ℕ))) :=
-      (X.process_adapted _).mono (F.le_ambient _) le_rfl
-    exact (hderiv_cont.measurable.comp hX_meas).mul
-      ((X.diffusion_adapted _).mono (F.le_ambient _) le_rfl)
+    obtain ⟨hτ_le, _, _, _, hτ_sub⟩ :=
+      capped_partition_cell_geometry hT hu (by omega) i
+    rw [show c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω *
+          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+            a s ω ∂volume) =
+        ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω * a s ω ∂volume from
+      (integral_const_mul _ _).symm]
+    have hg := hca.mono_set hτ_sub
+    have hh := ((ha_int ω).mono_set hτ_sub).const_mul
+      (c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)
+    rw [(integral_sub hg hh).symm]
+    calc
+      |∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          (c s ω * a s ω -
+            c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω * a s ω) ∂volume|
+          ≤ (D * Ca) * volume.real (Set.Icc
+              (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) := by
+            rw [← Real.norm_eq_abs]
+            apply norm_setIntegral_le_of_norm_le_const
+              (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top)
+            intro s hs
+            rw [show c s ω * a s ω -
+                c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω * a s ω =
+              (c s ω - c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
+                a s ω from by ring,
+              Real.norm_eq_abs, abs_mul]
+            exact mul_le_mul (hdiff i s hs) (ha_bdd s ω)
+              (abs_nonneg _) hD
+      _ = D * Ca * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
+          min (↑(i : ℕ) * T / ↑(n + 1)) u) := by
+            rw [Measure.real, Real.volume_Icc,
+              ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)]
+  have herr_bdd : ∀ᵐ ω ∂μ, ∀ n,
+      |weightedRiemannError c a T n u ω| ≤ 2 * Cc * Ca * u := by
+    filter_upwards [hca_int] with ω hca
+    intro n
+    apply error_bound n ω hca (2 * Cc) (by positivity)
+    intro i s hs
+    calc
+      |c s ω - c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω|
+          ≤ |c s ω| + |c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω| := by
+            simpa only [← Real.norm_eq_abs] using
+              norm_sub_le (c s ω) (c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)
+      _ ≤ Cc + Cc := add_le_add (hc_bdd s ω) (hc_bdd _ ω)
+      _ = 2 * Cc := by ring
+  have herr_ae : ∀ᵐ ω ∂μ, Filter.Tendsto
+      (fun n => weightedRiemannError c a T n u ω) atTop (nhds 0) := by
+    filter_upwards [hc_cont, hca_int] with ω hcont hca
+    rw [Metric.tendsto_atTop]
+    intro ε hε
+    have huc := isCompact_Icc.uniformContinuousOn_of_continuous hcont
+    set η := ε / (Ca * u + 1) with hη
+    have hden : 0 < Ca * u + 1 := by positivity
+    have hηpos : 0 < η := div_pos hε hden
+    obtain ⟨δ, hδpos, hδ⟩ :=
+      (Metric.uniformContinuousOn_iff.mp huc) η hηpos
+    obtain ⟨N, hN⟩ :=
+      (Metric.tendsto_atTop.mp (uniform_mesh_tendsto_zero T)) δ hδpos
+    refine ⟨N, fun n hn => ?_⟩
+    rw [Real.dist_eq, sub_zero]
+    have hmesh_n : T / (↑n + 1) < δ := by
+      have := hN n hn
+      rwa [Real.dist_eq, sub_zero,
+        abs_of_nonneg (div_nonneg hT.le (by positivity))] at this
+    have hbound := error_bound n ω hca η hηpos.le (fun i s hs => by
+      obtain ⟨hτ_le, hτ_lo_nn, hτ_hi_le_u, hwidth, hτ_sub⟩ :=
+        capped_partition_cell_geometry hT hu (by omega) i
+      apply le_of_lt
+      apply hδ s (hτ_sub hs)
+        (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+        ⟨hτ_lo_nn, hτ_le.trans hτ_hi_le_u⟩
+      rw [Real.dist_eq, abs_of_nonneg (by linarith [hs.1])]
+      norm_num only [Nat.cast_add, Nat.cast_one]
+      have hwidth' := hwidth
+      norm_num only [Nat.cast_add, Nat.cast_one] at hwidth'
+      have hs_upper := hs.2
+      norm_num only [Nat.cast_add, Nat.cast_one] at hs_upper
+      linarith [hs_upper, hwidth', hmesh_n])
+    calc
+      |weightedRiemannError c a T n u ω| ≤ η * Ca * u := hbound
+      _ < ε := by
+        rw [hη]
+        have : Ca * u / (Ca * u + 1) < 1 := by
+          rw [div_lt_one hden]
+          linarith
+        calc
+          ε / (Ca * u + 1) * Ca * u =
+              ε * (Ca * u / (Ca * u + 1)) := by ring
+          _ < ε * 1 := mul_lt_mul_of_pos_left this hε
+          _ = ε := mul_one ε
+  have h := approximation_error_L2
+    (fun ω => ∫ s in Set.Icc 0 u, c s ω * a s ω ∂volume)
+    (fun n ω => ∑ i : Fin (n + 1),
+      c (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω *
+        ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          a s ω ∂volume)
+    (2 * Cc * Ca * u) (fun n => (hsum_sm n).aestronglyMeasurable)
+    herr_bdd herr_ae
+  simpa only [weightedRiemannError] using ⟨h.2.1, h.2.2⟩
 
-/-! ## Adapted properties of the partition process
+/-- Error from freezing only the path variable at the right endpoint of each
+partition cell while retaining the exact time dependence in the integrand. -/
+private noncomputable def frozenPathRiemannError
+    (b : ℝ → ℝ → ℝ) (x : ℝ → Ω → ℝ)
+    (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  (∫ s in Set.Icc 0 u, b s (x s ω) ∂volume) -
+    ∑ i : Fin (n + 1),
+      ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+        b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) ∂volume
 
-These lemmas verify that the partition simple process satisfies the hypotheses
-needed for `ito_integral_martingale_setIntegral`. -/
-
-/-- The partition process values are BM.F-adapted.
-    This is the adaptedness condition needed for the martingale theorem. -/
-theorem itoPartitionProcess_adapted {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
-    (f : ℝ → ℝ → ℝ) (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (T : ℝ) (hT : 0 < T) (n : ℕ) (hn : 0 < n) :
-    ∀ i : Fin (itoPartitionProcess X f hf_x T hT n hn).n,
-      @Measurable Ω ℝ (X.BM.F.σ_algebra
-        ((itoPartitionProcess X f hf_x T hT n hn).times i)) _
-        ((itoPartitionProcess X f hf_x T hT n hn).values i) := by
-  intro i
-  show @Measurable Ω ℝ (X.BM.F.σ_algebra (partitionTime T n (i : ℕ))) _
-    (fun ω => deriv (fun x => f (partitionTime T n (i : ℕ)) x)
-      (X.process (partitionTime T n (i : ℕ)) ω) *
-      X.diffusion (partitionTime T n (i : ℕ)) ω)
-  have hderiv_cont : Continuous (deriv (fun x => f (partitionTime T n (i : ℕ)) x)) :=
-    contDiff_two_deriv_continuous (hf_x _)
-  -- X.process is F-adapted, and F ≤ BM.F
-  have hX_BM : @Measurable Ω ℝ (X.BM.F.σ_algebra (partitionTime T n (i : ℕ))) _
-      (X.process (partitionTime T n (i : ℕ))) :=
-    (X.process_adapted _).mono (X.F_le_BM_F _) le_rfl
-  have hdiff_BM : @Measurable Ω ℝ (X.BM.F.σ_algebra (partitionTime T n (i : ℕ))) _
-      (X.diffusion (partitionTime T n (i : ℕ))) :=
-    (X.diffusion_adapted _).mono (X.F_le_BM_F _) le_rfl
-  exact (hderiv_cont.measurable.comp hX_BM).mul hdiff_BM
-
-/-- The partition process values are bounded when f' and σ are bounded. -/
-theorem itoPartitionProcess_bounded {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
-    (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (T : ℝ) (hT : 0 < T) (n : ℕ) (hn : 0 < n)
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M) :
-    ∀ i : Fin (itoPartitionProcess X f hf_x T hT n hn).n,
-      ∃ C : ℝ, ∀ ω, |(itoPartitionProcess X f hf_x T hT n hn).values i ω| ≤ C := by
-  intro i
-  obtain ⟨M₁, hM₁⟩ := hf_x_bdd
-  obtain ⟨M₂, hM₂⟩ := hdiff_bdd
-  refine ⟨|M₁| * |M₂|, fun ω => ?_⟩
-  show |deriv (fun x => f _ x) _ * X.diffusion _ ω| ≤ _
-  rw [abs_mul]
-  exact mul_le_mul
-    (le_trans (hM₁ _ _) (le_abs_self M₁))
-    (le_trans (hM₂ _ _) (le_abs_self M₂))
-    (abs_nonneg _) (abs_nonneg _)
-
-/-- The partition process times are nonneg. -/
-theorem itoPartitionProcess_times_nonneg {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ)
-    (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (T : ℝ) (hT : 0 < T) (n : ℕ) (hn : 0 < n) :
-    ∀ i : Fin (itoPartitionProcess X f hf_x T hT n hn).n,
-      0 ≤ (itoPartitionProcess X f hf_x T hT n hn).times i := by
-  intro i
-  show 0 ≤ partitionTime T n _
-  exact partitionTime_nonneg hT.le hn _
-
-/-! ## Itô formula remainder
-
-The `itoRemainder` definition is imported from `ItoRemainderDef.lean`.
-Remainder integrability theorems are imported from `RemainderIntegrability.lean`. -/
+set_option maxHeartbeats 2000000 in
+/-- Right-endpoint path freezing converges in `L²` for a bounded continuous
+integrand evaluated along a continuous random path. -/
+private theorem frozenPathRiemannError_L2_convergence
+    [IsProbabilityMeasure μ]
+    (b : ℝ → ℝ → ℝ) (x : ℝ → Ω → ℝ) (Cb T u : ℝ)
+    (hCb : 0 ≤ Cb) (hb_bdd : ∀ s y, |b s y| ≤ Cb)
+    (hb_cont : Continuous (fun p : ℝ × ℝ => b p.1 p.2))
+    (hx_meas : ∀ s, Measurable (x s))
+    (hx_cont : ∀ᵐ ω ∂μ, Continuous (fun s => x s ω))
+    (hT : 0 < T) (hu : 0 ≤ u) (huT : u ≤ T) :
+    AEStronglyMeasurable
+        (fun ω => ∫ s in Set.Icc 0 u, b s (x s ω) ∂volume) μ ∧
+      (∀ n, Integrable
+        (fun ω => (frozenPathRiemannError b x T n u ω) ^ 2) μ) ∧
+      Filter.Tendsto
+        (fun n => ∫ ω, (frozenPathRiemannError b x T n u ω) ^ 2 ∂μ)
+        atTop (nhds 0) := by
+  have hsum_sm : ∀ n, StronglyMeasurable (fun ω =>
+      ∑ i : Fin (n + 1),
+        ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) ∂volume) := by
+    intro n
+    apply Measurable.stronglyMeasurable
+    apply Finset.measurable_sum
+    intro i _
+    exact ((hb_cont.measurable.comp
+      (measurable_fst.prodMk ((hx_meas _).comp measurable_snd))).stronglyMeasurable
+        |>.integral_prod_left' (μ := volume.restrict (Set.Icc _ _))).measurable
+  have error_bound : ∀ n (ω : Ω),
+      Continuous (fun s => x s ω) →
+      ∀ D : ℝ, 0 ≤ D →
+      (∀ i : Fin (n + 1), ∀ s ∈ Set.Icc
+        (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+        (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+        |b s (x s ω) -
+          b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)| ≤ D) →
+      |frozenPathRiemannError b x T n u ω| ≤ D * u := by
+    intro n ω hx D hD hdiff
+    have hg : IntegrableOn (fun s => b s (x s ω)) (Set.Icc 0 u) volume :=
+      (hb_cont.comp (continuous_id.prodMk hx)).continuousOn.integrableOn_compact
+        isCompact_Icc
+    apply partition_error_bound hg hD hT hu huT
+    intro i
+    obtain ⟨hτ_le, _, _, _, hτ_sub⟩ :=
+      capped_partition_cell_geometry hT hu (by omega) i
+    have hg_sub := hg.mono_set hτ_sub
+    have hh_sub : IntegrableOn (fun s =>
+        b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω))
+        (Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) volume :=
+      (hb_cont.comp (continuous_id.prodMk continuous_const)).continuousOn
+        |>.integrableOn_compact isCompact_Icc
+    rw [(integral_sub hg_sub hh_sub).symm]
+    calc
+      |∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+          (b s (x s ω) -
+            b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)) ∂volume|
+          ≤ D * volume.real (Set.Icc
+              (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) := by
+            rw [← Real.norm_eq_abs]
+            exact norm_setIntegral_le_of_norm_le_const
+              (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top)
+              (fun s hs => by
+                rw [Real.norm_eq_abs]
+                exact hdiff i s hs)
+      _ = D * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
+          min (↑(i : ℕ) * T / ↑(n + 1)) u) := by
+            rw [Measure.real, Real.volume_Icc,
+              ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)]
+  have herr_bdd : ∀ᵐ ω ∂μ, ∀ n,
+      |frozenPathRiemannError b x T n u ω| ≤ 2 * Cb * u := by
+    filter_upwards [hx_cont] with ω hx
+    intro n
+    apply error_bound n ω hx (2 * Cb) (by positivity)
+    intro i s hs
+    calc
+      |b s (x s ω) -
+          b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)|
+          ≤ |b s (x s ω)| +
+              |b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)| := by
+            simpa only [← Real.norm_eq_abs] using norm_sub_le
+              (b s (x s ω))
+              (b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω))
+      _ ≤ Cb + Cb := add_le_add (hb_bdd _ _) (hb_bdd _ _)
+      _ = 2 * Cb := by ring
+  have herr_ae : ∀ᵐ ω ∂μ, Filter.Tendsto
+      (fun n => frozenPathRiemannError b x T n u ω) atTop (nhds 0) := by
+    filter_upwards [hx_cont] with ω hx
+    rw [Metric.tendsto_atTop]
+    intro ε hε
+    have hx_uc : UniformContinuousOn (fun s => x s ω) (Set.Icc 0 u) :=
+      isCompact_Icc.uniformContinuousOn_of_continuous hx.continuousOn
+    obtain ⟨R, hRpos, hR⟩ := exists_pos_abs_bound_on_Icc hx.continuousOn
+    let K := Set.Icc (0 : ℝ) u ×ˢ Metric.closedBall (0 : ℝ) R
+    have hb_uc : UniformContinuousOn
+        (fun p : ℝ × ℝ => b p.1 p.2) K :=
+      (isCompact_Icc.prod (isCompact_closedBall 0 R))
+        |>.uniformContinuousOn_of_continuous hb_cont.continuousOn
+    set η := ε / (u + 1) with hη
+    have hden : 0 < u + 1 := by linarith
+    have hηpos : 0 < η := div_pos hε hden
+    obtain ⟨δb, hδbpos, hδb⟩ :=
+      (Metric.uniformContinuousOn_iff.mp hb_uc) η hηpos
+    obtain ⟨δx, hδxpos, hδx⟩ :=
+      (Metric.uniformContinuousOn_iff.mp hx_uc) δb hδbpos
+    obtain ⟨N, hN⟩ :=
+      (Metric.tendsto_atTop.mp (uniform_mesh_tendsto_zero T)) δx hδxpos
+    refine ⟨N, fun n hn => ?_⟩
+    rw [Real.dist_eq, sub_zero]
+    have hmesh_n : T / (↑n + 1) < δx := by
+      have := hN n hn
+      rwa [Real.dist_eq, sub_zero,
+        abs_of_nonneg (div_nonneg hT.le (by positivity))] at this
+    have hbound := error_bound n ω hx η hηpos.le (fun i s hs => by
+      obtain ⟨hτ_le, hτ_lo_nn, hτ_hi_le_u, hwidth, hτ_sub⟩ :=
+        capped_partition_cell_geometry hT hu (by omega) i
+      have hs_mem := hτ_sub hs
+      have hτ_mem :
+          min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u ∈ Set.Icc (0 : ℝ) u :=
+        ⟨hτ_lo_nn.trans hτ_le, hτ_hi_le_u⟩
+      have hdist_time : dist s
+          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) < δx := by
+        rw [Real.dist_eq, abs_sub_comm, abs_of_nonneg (by linarith [hs.2])]
+        norm_num only [Nat.cast_add, Nat.cast_one]
+        have hwidth' := hwidth
+        norm_num only [Nat.cast_add, Nat.cast_one] at hwidth'
+        have hs_lower := hs.1
+        norm_num only [Nat.cast_add, Nat.cast_one] at hs_lower
+        linarith [hs_lower, hwidth', hmesh_n]
+      have hdist_x : dist (x s ω)
+          (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) < δb :=
+        hδx s hs_mem _ hτ_mem hdist_time
+      apply le_of_lt
+      apply hδb (s, x s ω)
+        ⟨hs_mem, Metric.mem_closedBall.mpr (by
+          rw [dist_zero_right, Real.norm_eq_abs]
+          exact hR s hs_mem)⟩
+        (s, x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)
+        ⟨hs_mem, Metric.mem_closedBall.mpr (by
+          rw [dist_zero_right, Real.norm_eq_abs]
+          exact hR _ hτ_mem)⟩
+      rw [dist_prod_same_left]
+      exact hdist_x)
+    calc
+      |frozenPathRiemannError b x T n u ω| ≤ η * u := hbound
+      _ < ε := by
+        rw [hη]
+        calc
+          ε / (u + 1) * u = ε * (u / (u + 1)) := by ring
+          _ < ε * 1 := by
+            apply mul_lt_mul_of_pos_left _ hε
+            rw [div_lt_one hden]
+            linarith
+          _ = ε := mul_one ε
+  have h := approximation_error_L2
+    (fun ω => ∫ s in Set.Icc 0 u, b s (x s ω) ∂volume)
+    (fun n ω => ∑ i : Fin (n + 1),
+      ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
+          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
+        b s (x (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) ∂volume)
+    (2 * Cb * u) (fun n => (hsum_sm n).aestronglyMeasurable)
+    herr_bdd herr_ae
+  simpa only [frozenPathRiemannError] using ⟨h.1, h.2.2⟩
 
 /-! ## Second derivative continuity -/
 
@@ -411,118 +671,6 @@ theorem contDiff_two_snd_deriv_continuous {f : ℝ → ℝ}
     (hf : ContDiff ℝ 2 f) : Continuous (deriv (deriv f)) :=
   ((contDiff_succ_iff_deriv (n := 0)).mp
     ((contDiff_succ_iff_deriv (n := 1)).mp hf).2.2).2.2.continuous
-
-/-! ## Weighted QV convergence for Itô formula
-
-The key analytical estimate: the weighted quadratic variation term
-  Σᵢ ½f''(tᵢ, Xᵢ) · σ²ᵢ · [(ΔWᵢ)² - Δtᵢ]
-converges to 0 in L² as the partition mesh → 0.
-
-This is the mathematical core of the Itô formula proof, using
-`weighted_qv_L2_convergence` from ItoFormulaInfrastructure.lean. -/
-
-/-- The QV weights ½f''(tᵢ, Xᵢ)σ²ᵢ are BM.F-adapted at partition times.
-    This is needed to apply `weighted_qv_L2_convergence`. -/
-theorem ito_qv_weights_adapted {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (t : ℝ) (n : ℕ) :
-    ∀ i : Fin (n + 1),
-    @Measurable Ω ℝ (X.BM.F.σ_algebra (↑(i : ℕ) * t / ↑(n + 1))) _
-      (fun ω => (1 : ℝ) / 2 *
-        deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-          (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω) *
-        (X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2) := by
-  intro i
-  -- f'' is continuous (from C² regularity)
-  have hf''_cont : Continuous (deriv (deriv (fun x =>
-      f (↑(i : ℕ) * t / ↑(n + 1)) x))) :=
-    contDiff_two_snd_deriv_continuous (hf_x _)
-  -- X.process is BM.F-adapted (from process_adapted + F_le_BM_F)
-  have hX_BM : @Measurable Ω ℝ (X.BM.F.σ_algebra (↑(i : ℕ) * t / ↑(n + 1))) _
-      (X.process (↑(i : ℕ) * t / ↑(n + 1))) :=
-    (X.process_adapted _).mono (X.F_le_BM_F _) le_rfl
-  -- σ is BM.F-adapted
-  have hσ_BM : @Measurable Ω ℝ (X.BM.F.σ_algebra (↑(i : ℕ) * t / ↑(n + 1))) _
-      (X.diffusion (↑(i : ℕ) * t / ↑(n + 1))) :=
-    (X.diffusion_adapted _).mono (X.F_le_BM_F _) le_rfl
-  -- f''(X(·)) is BM.F-measurable (composition of continuous and measurable)
-  have hf''_comp := hf''_cont.measurable.comp hX_BM
-  -- Full weight: (1/2 * f''(X)) * σ² is BM.F-measurable
-  -- Uses: const is measurable, f''∘X is measurable, σ² is measurable
-  apply Measurable.mul
-  · exact Measurable.mul measurable_const hf''_comp
-  · exact hσ_BM.pow_const 2
-
-/-- The QV weights ½f''(tᵢ, Xᵢ)σ²ᵢ are uniformly bounded.
-    Bound: |g| ≤ ½ · |Mf| · Mσ² where Mf bounds |f''| and Mσ bounds |σ|. -/
-theorem ito_qv_weights_bounded {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    {Mf : ℝ} (hMf : ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ Mf)
-    {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
-    (t : ℝ) (n : ℕ) :
-    ∀ i : Fin (n + 1), ∀ ω,
-    |(1 : ℝ) / 2 *
-      deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-        (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω) *
-      (X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2| ≤
-    1 / 2 * |Mf| * Mσ ^ 2 := by
-  intro i ω
-  have h1 : |deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-      (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω)| ≤ |Mf| :=
-    le_trans (hMf _ _) (le_abs_self _)
-  have h2 : |(X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2| ≤ Mσ ^ 2 := by
-    rw [abs_of_nonneg (sq_nonneg _)]
-    exact sq_le_sq' (abs_le.mp (hMσ _ ω)).1 (abs_le.mp (hMσ _ ω)).2
-  calc |(1 : ℝ) / 2 *
-      deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-        (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω) *
-      (X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2|
-      = |(1 : ℝ) / 2| *
-        |deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-          (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω)| *
-        |(X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2| := by
-        rw [abs_mul, abs_mul]
-    _ ≤ 1 / 2 * |Mf| * Mσ ^ 2 := by
-        rw [abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
-        exact mul_le_mul (mul_le_mul_of_nonneg_left h1 (by norm_num)) h2
-          (abs_nonneg _) (by positivity)
-
-/-- The weighted QV term in the Itô formula converges to 0 in L².
-
-    For partition 0 = t₀ < t₁ < ... < tₙ = t with uniform mesh t/n:
-    E[(Σᵢ ½f''(tᵢ, X_{tᵢ}) · σ²_{tᵢ} · ((ΔWᵢ)² - Δtᵢ))²] → 0.
-
-    This is the primary analytical content of the Itô formula. -/
-theorem ito_weighted_qv_convergence {F : Filtration Ω ℝ}
-    [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M)
-    (hf_xx_bdd : ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M)
-    (t : ℝ) (ht : 0 ≤ t) :
-    Filter.Tendsto
-      (fun n => ∫ ω,
-        (∑ i : Fin (n + 1),
-          ((1 : ℝ) / 2 *
-            deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-              (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω) *
-            (X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2) *
-          ((X.BM.toAdapted.process ((↑(i : ℕ) + 1) * t / ↑(n + 1)) ω -
-            X.BM.toAdapted.process (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2 -
-           t / ↑(n + 1)))^2 ∂μ)
-      atTop (nhds 0) := by
-  -- Extract explicit bounds from hypotheses
-  obtain ⟨Mf, hMf⟩ := hf_xx_bdd
-  obtain ⟨Mσ, hMσ⟩ := hdiff_bdd
-  -- Apply weighted_qv_L2_convergence with bound C = ½|Mf|Mσ²
-  exact weighted_qv_L2_convergence X.BM t ht (1 / 2 * |Mf| * Mσ ^ 2) (by positivity)
-    (fun n i => fun ω => (1 : ℝ) / 2 *
-      deriv (deriv (fun x => f (↑(i : ℕ) * t / ↑(n + 1)) x))
-        (X.process (↑(i : ℕ) * t / ↑(n + 1)) ω) *
-      (X.diffusion (↑(i : ℕ) * t / ↑(n + 1)) ω) ^ 2)
-    (fun n => ito_qv_weights_adapted X f hf_x t n)
-    (fun n i ω => ito_qv_weights_bounded X f hMf hMσ t n i ω)
 
 /-! ## SI-increment martingale approach
 
@@ -535,10 +683,9 @@ Define: M_n(u) = Σᵢ f'ₓ(tᵢ, X_{tᵢ}) · [SI(min(tᵢ₊₁, u)) - SI(min
 
 **Martingale property**: For 0 ≤ v ≤ u and A ∈ F_v,
   ∫_A M_n(u) = ∫_A M_n(v)
-follows term-by-term from SI being a martingale and f'(X_{tᵢ}) being F_{tᵢ}-adapted,
-via `stoch_integral_martingale` + `integral_mul_eq_zero_of_setIntegral_eq_zero`.
+follows term-by-term from SI being a martingale and f'(X_{tᵢ}) being F_{tᵢ}-adapted.
 
-**L² convergence**: M_n(u) → itoRemainder(u) in L² as mesh → 0.
+**L² convergence**: M_n(u) → itoRemainderModel(u) in L² as mesh → 0.
 The error decomposes as:
 - Riemann sum errors for ∂_t f and f'·μ (bounded integrands, mesh → 0)
 - Weighted QV error: Σ ½f''·(ΔX)² → ∫ ½f''·σ² ds (QV convergence)
@@ -551,7 +698,7 @@ None of these require σ-continuity in time. -/
     M_n(u, ω) = Σᵢ f'ₓ(tᵢ, X_{tᵢ}(ω)) · [SI(min(tᵢ₊₁, u), ω) - SI(min(tᵢ, u), ω)]
     where tᵢ = i · T / (n+1). -/
 def siIncrementApprox {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
     (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
   ∑ i : Fin (n + 1),
     deriv (fun x => f (↑(i : ℕ) * T / ↑(n + 1)) x)
@@ -559,12 +706,67 @@ def siIncrementApprox {F : Filtration Ω ℝ}
     (X.stoch_integral (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
      X.stoch_integral (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)
 
+/-- The SI-increment approximation at time `u` is `F_u`-measurable. -/
+theorem si_increment_adapted {F : Filtration Ω ℝ}
+    [IsProbabilityMeasure μ]
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
+    (T : ℝ) (hT : 0 ≤ T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u) :
+    @Measurable Ω ℝ (F.σ_algebra u) _ (siIncrementApprox X f T n u) := by
+  unfold siIncrementApprox
+  apply Finset.measurable_sum
+  intro i _
+  let ti : ℝ := ↑(i : ℕ) * T / ↑(n + 1)
+  let ti1 : ℝ := (↑(i : ℕ) + 1) * T / ↑(n + 1)
+  have hti_nn : 0 ≤ ti := by
+    dsimp [ti]
+    positivity
+  have hti1_nn : 0 ≤ ti1 := by
+    dsimp [ti1]
+    positivity
+  have hti_le_ti1 : ti ≤ ti1 := by
+    dsimp [ti, ti1]
+    exact div_le_div_of_nonneg_right
+      (mul_le_mul_of_nonneg_right (by linarith : (↑(i : ℕ) : ℝ) ≤ ↑(i : ℕ) + 1) hT)
+      (Nat.cast_nonneg _)
+  by_cases htiu : ti ≤ u
+  · have hcoeff : @Measurable Ω ℝ (F.σ_algebra u) _
+        (fun ω => deriv (fun x => f ti x) (X.process ti ω)) :=
+      (contDiff_two_deriv_continuous (hf_x ti)).measurable.comp
+        ((X.process_adapted ti).mono (F.mono ti u htiu) le_rfl)
+    have hsi1 : @Measurable Ω ℝ (F.σ_algebra u) _
+        (X.stoch_integral (min ti1 u)) :=
+      (X.stoch_integral_adapted (min ti1 u) (le_min hti1_nn hu)).mono
+        (F.mono _ u (min_le_right _ _)) le_rfl
+    have hsi0 : @Measurable Ω ℝ (F.σ_algebra u) _
+        (X.stoch_integral (min ti u)) :=
+      (X.stoch_integral_adapted (min ti u) (le_min hti_nn hu)).mono
+        (F.mono _ u (min_le_right _ _)) le_rfl
+    simpa [ti, ti1] using hcoeff.mul (hsi1.sub hsi0)
+  · have huti : u ≤ ti := le_of_not_ge htiu
+    have huti1 : u ≤ ti1 := huti.trans hti_le_ti1
+    have hzero : (fun ω =>
+        deriv (fun x => f ti x) (X.process ti ω) *
+          (X.stoch_integral (min ti1 u) ω -
+           X.stoch_integral (min ti u) ω)) = fun _ => 0 := by
+      ext ω
+      rw [min_eq_right huti1, min_eq_right huti, sub_self, mul_zero]
+    have hzero' : (fun ω =>
+        deriv (fun x => f (↑(i : ℕ) * T / ↑(n + 1)) x)
+          (X.process (↑(i : ℕ) * T / ↑(n + 1)) ω) *
+          (X.stoch_integral (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
+           X.stoch_integral (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)) =
+        fun _ => 0 := by
+      simpa [ti, ti1] using hzero
+    rw [hzero']
+    exact measurable_const
+
 /-- The SI-increment approximation is integrable at each time u ≥ 0.
     Each term is bounded f'(X_{tᵢ}) (bounded by Mf') times an SI increment
     (L²-integrable hence L¹ on probability space). The finite sum is integrable. -/
 theorem si_increment_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
     (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
     (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
     (T : ℝ) (_hT : 0 ≤ T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u) :
@@ -592,32 +794,32 @@ theorem si_increment_integrable {F : Filtration Ω ℝ}
     (ae_of_all _ fun ω => by
       rw [Real.norm_eq_abs]; exact hMf' _ _)
 
-/-- The squared difference (M_n(u) - itoRemainder(u))² is integrable.
+/-- The squared difference (M_n(u) - itoRemainderModel(u))² is integrable.
     Follows from (a-b)² ≤ 2a²+2b², both terms being integrable. -/
 theorem si_increment_diff_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
     (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
     (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
     (T : ℝ) (hT : 0 ≤ T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u)
-    (hrem_int : Integrable (itoRemainder X f u) μ)
-    (hrem_sq_int : Integrable (fun ω => (itoRemainder X f u ω)^2) μ) :
-    Integrable (fun ω => (siIncrementApprox X f T n u ω - itoRemainder X f u ω) ^ 2) μ := by
+    (hrem_int : Integrable (itoRemainderModel X f u) μ)
+    (hrem_sq_int : Integrable (fun ω => (itoRemainderModel X f u ω)^2) μ) :
+    Integrable (fun ω => (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) ^ 2) μ := by
   -- (a - b)² ≤ 2a² + 2b²
   have hM_int := si_increment_integrable X f hf_x hf_x_bdd T hT n u hu
   have hdiff_int := hM_int.sub hrem_int
   -- Need AEStronglyMeasurable for the square
   have hasm : AEStronglyMeasurable
-      (fun ω => (siIncrementApprox X f T n u ω - itoRemainder X f u ω) ^ 2) μ :=
+      (fun ω => (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) ^ 2) μ :=
     (hdiff_int.aestronglyMeasurable.mul hdiff_int.aestronglyMeasurable).congr
       (ae_of_all _ fun ω => by
-        show (siIncrementApprox X f T n u ω - itoRemainder X f u ω) *
-          (siIncrementApprox X f T n u ω - itoRemainder X f u ω) =
-          (siIncrementApprox X f T n u ω - itoRemainder X f u ω) ^ 2
+        show (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) *
+          (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) =
+          (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) ^ 2
         ring)
   -- Use MemLp 2 approach: show M_n ∈ L² and R ∈ L², then difference ∈ L²
-  -- itoRemainder ∈ L²
-  have hR_memLp : MemLp (itoRemainder X f u) 2 μ :=
+  -- itoRemainderModel ∈ L²
+  have hR_memLp : MemLp (itoRemainderModel X f u) 2 μ :=
     (memLp_two_iff_integrable_sq hrem_int.aestronglyMeasurable).mpr hrem_sq_int
   -- Suffices to show siIncrementApprox ∈ L²
   suffices hM_memLp : MemLp (siIncrementApprox X f T n u) 2 μ by
@@ -683,189 +885,6 @@ theorem si_increment_diff_sq_integrable {F : Filtration Ω ℝ}
       simp only [Real.norm_eq_abs, abs_pow]
       exact pow_le_pow_left₀ (abs_nonneg _) (hMf' _ _) 2)
 
-/-- Helper: For bounded F_τ-measurable g, A ∈ F_τ, and 0 ≤ τ ≤ s ≤ t:
-    ∫_A g · [SI(t) - SI(s)] = 0.
-    Core tool for proving the martingale property of SI-increment approximations.
-    Proof converts ∫_A g·Y to ∫ (1_A·g)·Y and applies
-    `integral_mul_eq_zero_of_setIntegral_eq_zero`. -/
-private lemma setIntegral_adapted_mul_si_increment_eq_zero
-    {F : Filtration Ω ℝ} [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
-    (g : Ω → ℝ) (τ s t : ℝ) (hτ : 0 ≤ τ) (hτs : τ ≤ s) (hst : s ≤ t)
-    (hg_meas : @Measurable Ω ℝ (F.σ_algebra τ) _ g)
-    (hg_bdd : ∃ C : ℝ, ∀ ω, |g ω| ≤ C)
-    {A : Set Ω} (hA : @MeasurableSet Ω (F.σ_algebra τ) A) :
-    ∫ ω in A, g ω * (X.stoch_integral t ω - X.stoch_integral s ω) ∂μ = 0 := by
-  have hA' : MeasurableSet A := F.le_ambient τ A hA
-  -- Convert: ∫_A g·Y = ∫ (1_A · g) · Y
-  rw [← integral_indicator hA']
-  simp_rw [Set.indicator_mul_left]
-  -- Apply integral_mul_eq_zero_of_setIntegral_eq_zero
-  have hs : 0 ≤ s := le_trans hτ hτs
-  have ht' : 0 ≤ t := le_trans hs hst
-  apply integral_mul_eq_zero_of_setIntegral_eq_zero (F.le_ambient τ)
-  · -- A.indicator g is F_τ-measurable
-    exact hg_meas.indicator hA
-  · -- SI(t) - SI(s) is integrable
-    exact (X.stoch_integral_integrable t ht').sub (X.stoch_integral_integrable s hs)
-  · -- (A.indicator g) · (SI(t) - SI(s)) is integrable (bounded × integrable)
-    obtain ⟨C, hC⟩ := hg_bdd
-    exact ((X.stoch_integral_integrable t ht').sub
-      (X.stoch_integral_integrable s hs)).bdd_mul (c := C)
-      ((hg_meas.indicator hA).mono (F.le_ambient τ) le_rfl).aestronglyMeasurable
-      (ae_of_all μ fun ω => by
-        rw [Real.norm_eq_abs]
-        simp only [Set.indicator]
-        split_ifs
-        · exact hC ω
-        · simp [le_trans (abs_nonneg _) (hC ω)])
-  · -- ∀ B ∈ F_τ, ∫_B [SI(t) - SI(s)] = 0 (by stoch_integral_martingale)
-    intro B hB
-    rw [integral_sub
-      (X.stoch_integral_integrable t ht').integrableOn
-      (X.stoch_integral_integrable s hs).integrableOn]
-    exact sub_eq_zero.mpr (X.stoch_integral_martingale s t hs hst B (F.mono τ s hτs B hB))
-
-/-- The SI-increment approximation satisfies the martingale set-integral property.
-    For 0 ≤ v ≤ u ≤ T and A ∈ F_v:
-      ∫_A M_n(u) = ∫_A M_n(v)
-
-    **Proof**: The sum is pushed through the integral, and each term is handled by
-    case analysis on the partition time tᵢ relative to v:
-    - tᵢ₊₁ ≤ v: SI increments at u and v both equal SI(tᵢ₊₁) - SI(tᵢ), terms equal.
-    - tᵢ ≤ v < tᵢ₊₁: difference is f'·[SI(min(tᵢ₊₁,u)) - SI(v)], use helper with F_v.
-    - v < tᵢ and u < tᵢ: both terms are 0.
-    - v < tᵢ ≤ u: use helper with F_{tᵢ} and A promoted via F.mono. -/
-theorem si_increment_martingale_property {F : Filtration Ω ℝ}
-    [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (T : ℝ) (_hT : 0 < T) (n : ℕ)
-    (v u : ℝ) (hv : 0 ≤ v) (hvu : v ≤ u) (_hu : u ≤ T)
-    (A : Set Ω) (hA : @MeasurableSet Ω (F.σ_algebra v) A) :
-    ∫ ω in A, siIncrementApprox X f T n u ω ∂μ =
-    ∫ ω in A, siIncrementApprox X f T n v ω ∂μ := by
-  -- Unfold siIncrementApprox and push integral through finite sum
-  simp only [siIncrementApprox]
-  -- Abbreviations for partition times
-  set t_ : Fin (n + 1) → ℝ := fun i => ↑(i : ℕ) * T / ↑(n + 1) with ht_def
-  -- f' at partition time tᵢ
-  set f'_ : Fin (n + 1) → Ω → ℝ := fun i ω =>
-    deriv (fun x => f (t_ i) x) (X.process (t_ i) ω) with hf'_def
-  -- Each summand is integrable (for integral_finset_sum)
-  have h_term_int : ∀ (t' : ℝ), 0 ≤ t' → ∀ i : Fin (n + 1),
-      Integrable (fun ω => f'_ i ω *
-        (X.stoch_integral (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) t') ω -
-         X.stoch_integral (min (t_ i) t') ω)) μ := by
-    intro t' ht' i
-    obtain ⟨Mf', hMf'⟩ := hf_x_bdd
-    exact ((X.stoch_integral_integrable _ (le_min (by positivity) ht')).sub
-      (X.stoch_integral_integrable _ (le_min (by positivity) ht'))).bdd_mul (c := Mf')
-      ((contDiff_two_deriv_continuous (hf_x _)).measurable.comp
-        ((X.process_adapted _).mono (F.le_ambient _) le_rfl)).aestronglyMeasurable
-      (ae_of_all μ fun ω => by rw [Real.norm_eq_abs]; exact hMf' _ _)
-  rw [integral_finset_sum _ (fun i _ => (h_term_int u (le_trans hv hvu) i).integrableOn),
-      integral_finset_sum _ (fun i _ => (h_term_int v hv i).integrableOn)]
-  -- Show sums equal term by term
-  congr 1; ext i
-  -- Per-term: show ∫_A f'ᵢ · ΔSI_i(u) = ∫_A f'ᵢ · ΔSI_i(v)
-  -- f'ᵢ properties
-  obtain ⟨Mf', hMf'⟩ := hf_x_bdd
-  have hf'_meas : @Measurable Ω ℝ (F.σ_algebra (t_ i)) _ (f'_ i) :=
-    (contDiff_two_deriv_continuous (hf_x _)).measurable.comp (X.process_adapted (t_ i))
-  have hf'_bdd : ∃ C : ℝ, ∀ ω, |f'_ i ω| ≤ C := ⟨Mf', fun ω => hMf' _ _⟩
-  -- Partition time nonneg
-  have ht_nn : 0 ≤ t_ i := by positivity
-  have ht1_nn : 0 ≤ (↑(i : ℕ) + 1) * T / ↑(n + 1) := by positivity
-  -- t_ i ≤ t_{i+1} (used in Cases 3a, 3b)
-  have hti_le_t1 : t_ i ≤ (↑(i : ℕ) + 1) * T / ↑(n + 1) :=
-    div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_right (by linarith : (↑(i : ℕ) : ℝ) ≤ ↑(i : ℕ) + 1) _hT.le)
-      (Nat.cast_nonneg _)
-  -- Case analysis on t_ i vs v
-  by_cases hcase1 : (↑(i : ℕ) + 1) * T / ↑(n + 1) ≤ v
-  · -- Case 1: tᵢ₊₁ ≤ v (hence tᵢ ≤ v too). Both min's collapse.
-    have hti_le_v : t_ i ≤ v := le_trans hti_le_t1 hcase1
-    simp only [min_eq_left (le_trans hcase1 hvu), min_eq_left hcase1,
-               min_eq_left (le_trans hti_le_v hvu), min_eq_left hti_le_v]
-  · push_neg at hcase1
-    by_cases hcase2 : t_ i ≤ v
-    · -- Case 2: tᵢ ≤ v < tᵢ₊₁. ΔSI_i(v) = SI(v) - SI(tᵢ).
-      -- ΔSI_i(u) = SI(min(tᵢ₊₁, u)) - SI(tᵢ).
-      -- Difference = f'ᵢ · [SI(min(tᵢ₊₁, u)) - SI(v)].
-      have hti_le_u : t_ i ≤ u := le_trans hcase2 hvu
-      simp only [min_eq_left hti_le_u, min_eq_left hcase2, min_eq_right hcase1.le]
-      -- Goal: ∫_A f'·(SI(min(tᵢ₊₁,u)) - SI(tᵢ)) = ∫_A f'·(SI(v) - SI(tᵢ))
-      -- Key: ∫_A f' · [SI(min(tᵢ₊₁,u)) - SI(v)] = 0
-      have key := setIntegral_adapted_mul_si_increment_eq_zero X (f'_ i)
-        v v (min ((↑↑i + 1) * T / ↑(n + 1)) u)
-        hv le_rfl (le_min hcase1.le hvu)
-        (hf'_meas.mono (F.mono _ v hcase2) le_rfl)
-        hf'_bdd hA
-      -- Split: f'·(SI(min(t₁,u)) - SI(tᵢ)) = f'·(SI(min(t₁,u)) - SI(v)) + f'·(SI(v) - SI(tᵢ))
-      have hsplit : ∀ ω, f'_ i ω *
-          (X.stoch_integral (min ((↑↑i + 1) * T / ↑(n + 1)) u) ω -
-            X.stoch_integral (t_ i) ω) =
-          f'_ i ω * (X.stoch_integral (min ((↑↑i + 1) * T / ↑(n + 1)) u) ω -
-            X.stoch_integral v ω) +
-          f'_ i ω * (X.stoch_integral v ω - X.stoch_integral (t_ i) ω) := by
-        intro ω; ring
-      simp_rw [hsplit]
-      -- Integrability of each summand (with explicit pointwise types)
-      have hint1 : IntegrableOn (fun ω => f'_ i ω *
-          (X.stoch_integral (min ((↑↑i + 1) * T / ↑(n + 1)) u) ω -
-           X.stoch_integral v ω)) A μ :=
-        (Integrable.bdd_mul (c := Mf')
-          ((X.stoch_integral_integrable _ (le_min ht1_nn (le_trans hv hvu))).sub
-            (X.stoch_integral_integrable v hv))
-          ((hf'_meas.mono (F.le_ambient _) le_rfl).aestronglyMeasurable)
-          (ae_of_all _ fun ω => by rw [Real.norm_eq_abs]; exact hMf' _ _)).integrableOn
-      have hint2 : IntegrableOn (fun ω => f'_ i ω *
-          (X.stoch_integral v ω - X.stoch_integral (t_ i) ω)) A μ :=
-        (Integrable.bdd_mul (c := Mf')
-          ((X.stoch_integral_integrable v hv).sub
-            (X.stoch_integral_integrable _ ht_nn))
-          ((hf'_meas.mono (F.le_ambient _) le_rfl).aestronglyMeasurable)
-          (ae_of_all _ fun ω => by rw [Real.norm_eq_abs]; exact hMf' _ _)).integrableOn
-      -- Split integral: ∫(g₁+g₂) = ∫g₁ + ∫g₂, then ∫g₁ = 0 by key
-      have h_add : ∫ ω in A, (f'_ i ω *
-          (X.stoch_integral (min ((↑↑i + 1) * T / ↑(n + 1)) u) ω -
-           X.stoch_integral v ω) +
-          f'_ i ω * (X.stoch_integral v ω - X.stoch_integral (t_ i) ω)) ∂μ =
-        ∫ ω in A, f'_ i ω *
-          (X.stoch_integral (min ((↑↑i + 1) * T / ↑(n + 1)) u) ω -
-           X.stoch_integral v ω) ∂μ +
-        ∫ ω in A, f'_ i ω *
-          (X.stoch_integral v ω - X.stoch_integral (t_ i) ω) ∂μ :=
-        integral_add hint1 hint2
-      rw [h_add, key, zero_add]
-    · -- Case 3: v < tᵢ. Both min(tᵢ, v) = v and min(tᵢ₊₁, v) = v.
-      push_neg at hcase2
-      have hmin_ti_v : min (t_ i) v = v := min_eq_right hcase2.le
-      have hmin_t1_v : min ((↑↑i + 1) * T / ↑(n + 1)) v = v :=
-        min_eq_right (le_trans hcase2.le hti_le_t1)
-      by_cases hcase3 : u < t_ i
-      · -- Case 3a: u < tᵢ. Both ΔSI_i(u) = 0 and ΔSI_i(v) = 0.
-        have hmin_ti_u : min (t_ i) u = u := min_eq_right hcase3.le
-        have hmin_t1_u : min ((↑↑i + 1) * T / ↑(n + 1)) u = u :=
-          min_eq_right (le_trans hcase3.le hti_le_t1)
-        simp only [hmin_ti_v, hmin_t1_v, hmin_ti_u, hmin_t1_u, sub_self, mul_zero]
-      · -- Case 3b: u ≥ tᵢ. ΔSI_i(v) = 0, ΔSI_i(u) = SI(min(tᵢ₊₁,u)) - SI(tᵢ).
-        push_neg at hcase3
-        have hmin_ti_u : min (t_ i) u = t_ i := min_eq_left hcase3
-        simp only [hmin_ti_v, hmin_t1_v, hmin_ti_u, sub_self, mul_zero,
-                   integral_zero]
-        -- Need: ∫_A f'ᵢ · [SI(min(tᵢ₊₁,u)) - SI(tᵢ)] = 0
-        -- Use helper with τ = tᵢ, s = tᵢ, t = min(tᵢ₊₁,u)
-        -- A ∈ F_v ⊆ F_{tᵢ} (by mono, v < tᵢ)
-        have hA_ti : @MeasurableSet Ω (F.σ_algebra (t_ i)) A :=
-          F.mono v (t_ i) hcase2.le A hA
-        exact setIntegral_adapted_mul_si_increment_eq_zero X (f'_ i)
-          (t_ i) (t_ i) (min ((↑↑i + 1) * T / ↑(n + 1)) u)
-          ht_nn le_rfl (le_min hti_le_t1 hcase3)
-          hf'_meas hf'_bdd hA_ti
-
 /-- Four-term Cauchy-Schwarz: (a+b+c-d)² ≤ 4(a²+b²+c²+d²).
     Follows from the identity (a+b+c-d)² + (a-b)² + ... = 4(a²+b²+c²+d²)
     minus the nonnegative terms. -/
@@ -874,169 +893,9 @@ private lemma four_sq_sub_bound (a b c d : ℝ) :
   nlinarith [sq_nonneg (a - b), sq_nonneg (a - c), sq_nonneg (a + d),
              sq_nonneg (b - c), sq_nonneg (b + d), sq_nonneg (c + d)]
 
-/-! ### Process L² increment bounds
-
-The Itô process has L² continuous sample paths in the sense that
-E[(X_t - X_s)²] ≤ C·|t - s| for bounded coefficients.
-
-This follows from the integral form X_t - X_s = ∫_s^t μ du + [SI(t) - SI(s)]
-plus Cauchy-Schwarz for the drift and Itô isometry for the stochastic integral. -/
-
-/-- L² bound on process increments: E[(X_t - X_s)²] ≤ (2Mμ²T + 2Mσ²)(t-s).
-    From integral form: X_t - X_s = ∫_s^t μ du + (SI_t - SI_s) a.e.
-    Then: (a+b)² ≤ 2a² + 2b², with Cauchy-Schwarz for drift and Itô isometry for SI. -/
-theorem process_L2_increment_bound {F : Filtration Ω ℝ}
-    [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
-    {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
-    {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
-    {T : ℝ} (s t : ℝ) (hs : 0 ≤ s) (hst : s ≤ t) (ht_le : t ≤ T) :
-    ∫ ω, (X.process t ω - X.process s ω) ^ 2 ∂μ ≤
-    (2 * Mμ ^ 2 * T + 2 * Mσ ^ 2) * (t - s) := by
-  have ht : 0 ≤ t := le_trans hs hst
-  have h_ts : 0 ≤ t - s := sub_nonneg.mpr hst
-  -- Step 1: Bound the drift integral difference: |∫_0^t μ - ∫_0^s μ| ≤ Mμ*(t-s)
-  have h_drift_bdd : ∀ ω, (∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-      ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) ^ 2 ≤ Mμ ^ 2 * (t - s) ^ 2 := by
-    intro ω
-    have h_split : ∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-        ∫ u in Set.Icc 0 s, X.drift u ω ∂volume =
-        ∫ u in Set.Icc s t, X.drift u ω ∂volume := by
-      linarith [setIntegral_Icc_split hs hst (X.drift_time_integrable ω t ht)]
-    rw [h_split]
-    have h_abs : |∫ u in Set.Icc s t, X.drift u ω ∂volume| ≤ Mμ * (t - s) := by
-      have h_norm := norm_integral_le_integral_norm
-        (μ := volume.restrict (Set.Icc s t)) (f := fun u => X.drift u ω)
-      simp only [Real.norm_eq_abs] at h_norm
-      calc |∫ u in Set.Icc s t, X.drift u ω ∂volume| ≤
-            ∫ u in Set.Icc s t, |X.drift u ω| ∂volume := h_norm
-        _ ≤ ∫ u in Set.Icc s t, Mμ ∂volume := by
-            apply setIntegral_mono_on
-            · exact ((X.drift_time_integrable ω t ht).mono_set
-                (Set.Icc_subset_Icc hs le_rfl)).norm
-            · exact integrableOn_const (show volume (Set.Icc s t) ≠ ⊤ from by
-                rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top)
-            · exact measurableSet_Icc
-            · intro u _; exact hMμ u ω
-        _ = Mμ * (t - s) := by simp [h_ts]; ring
-    calc (∫ u in Set.Icc s t, X.drift u ω ∂volume) ^ 2
-        = |∫ u in Set.Icc s t, X.drift u ω ∂volume| ^ 2 := by rw [sq_abs]
-      _ ≤ (Mμ * (t - s)) ^ 2 := pow_le_pow_left₀ (abs_nonneg _) h_abs 2
-      _ = Mμ ^ 2 * (t - s) ^ 2 := by ring
-  -- Step 2: SI increment L² bound via isometry
-  have h_SI_iso := X.stoch_integral_isometry s t hs hst
-  -- Helper: ∫_s^t σ² ≤ Mσ² * (t-s) for each ω
-  have h_inner_bdd : ∀ ω, ∫ u in Set.Icc s t, (X.diffusion u ω) ^ 2 ∂volume ≤
-      Mσ ^ 2 * (t - s) := by
-    intro ω
-    have h1 : ∫ u in Set.Icc s t, (X.diffusion u ω) ^ 2 ∂volume ≤
-        ∫ u in Set.Icc s t, Mσ ^ 2 ∂volume :=
-      setIntegral_mono_on
-        ((X.diffusion_sq_time_integrable ω t ht).mono_set
-          (Set.Icc_subset_Icc hs le_rfl))
-        (integrableOn_const (show volume (Set.Icc s t) ≠ ⊤ from by
-          rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top))
-        measurableSet_Icc
-        (fun u _ => by
-          calc (X.diffusion u ω) ^ 2 = |X.diffusion u ω| ^ 2 := by rw [sq_abs]
-            _ ≤ Mσ ^ 2 := pow_le_pow_left₀ (abs_nonneg _) (hMσ u ω) 2)
-    linarith [show ∫ u in Set.Icc s t, Mσ ^ 2 ∂volume = Mσ ^ 2 * (t - s) by
-      simp [h_ts]; ring]
-  have h_SI_bdd : ∫ ω, (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 ∂μ ≤
-      Mσ ^ 2 * (t - s) := by
-    rw [h_SI_iso]
-    calc ∫ ω, (∫ u in Set.Icc s t, (X.diffusion u ω) ^ 2 ∂volume) ∂μ
-        ≤ ∫ _ : Ω, Mσ ^ 2 * (t - s) ∂μ := by
-          apply integral_mono_of_nonneg
-          · exact ae_of_all _ (fun ω => setIntegral_nonneg measurableSet_Icc
-              (fun u _ => sq_nonneg _))
-          · exact integrable_const _
-          · exact ae_of_all _ h_inner_bdd
-      _ = Mσ ^ 2 * (t - s) := by rw [integral_const]; simp
-  -- Step 3: SI increment squared integrable
-  have h_SI_sq_int : Integrable (fun ω =>
-      (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2) μ := by
-    have h1 := X.stoch_integral_sq_integrable t ht
-    have h2 := X.stoch_integral_sq_integrable s hs
-    -- Dominate by 2(SI_t² + SI_s²) via (a-b)² ≤ 2(a²+b²)
-    apply Integrable.mono' ((h1.const_mul 2).add (h2.const_mul 2))
-    · exact ((X.stoch_integral_measurable t ht).sub
-        (X.stoch_integral_measurable s hs)).pow_const 2
-        |>.aestronglyMeasurable
-    · filter_upwards with ω
-      simp only [Real.norm_eq_abs, Pi.add_apply]
-      rw [abs_of_nonneg (sq_nonneg _)]
-      -- (a-b)² ≤ 2a² + 2b² from (a+b)² ≥ 0
-      nlinarith [sq_nonneg (X.stoch_integral t ω + X.stoch_integral s ω)]
-  -- Step 4: Drift diff squared is integrable (bounded by constant)
-  have h_drift_sq_int : Integrable (fun ω =>
-      (∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-       ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) ^ 2) μ := by
-    apply Integrable.mono' (integrable_const (Mμ ^ 2 * (t - s) ^ 2))
-    · -- AEStronglyMeasurable: derive from integral_form
-      -- ∫_0^r drift(u, ω) du =ᵐ X_r - X_0 - SI_r, all three measurable from adaptedness
-      have h_proc_meas : ∀ r, AEStronglyMeasurable (X.process r) μ :=
-        fun r => ((X.process_adapted r).mono (F.le_ambient r) le_rfl).aestronglyMeasurable
-      have h_SI_meas : ∀ r, 0 ≤ r → AEStronglyMeasurable (X.stoch_integral r) μ :=
-        fun r hr => X.stoch_integral_aestronglyMeasurable r hr
-      have h_drift_int_meas : ∀ r, 0 ≤ r →
-          AEStronglyMeasurable (fun ω => ∫ u in Set.Icc 0 r, X.drift u ω ∂volume) μ :=
-        fun r hr => (((h_proc_meas r).sub (h_proc_meas 0)).sub (h_SI_meas r hr)).congr
-          (by filter_upwards [X.integral_form r hr] with ω h_form
-              show X.process r ω - X.process 0 ω - X.stoch_integral r ω =
-                ∫ u in Set.Icc 0 r, X.drift u ω ∂volume
-              linarith)
-      have h_diff := (h_drift_int_meas t ht).sub (h_drift_int_meas s hs)
-      exact (h_diff.mul h_diff).congr (ae_of_all _ fun ω => by
-        simp only [Pi.sub_apply, Pi.mul_apply]; ring)
-    · exact ae_of_all _ fun ω => by
-        rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
-        exact h_drift_bdd ω
-  -- Step 5: From a.e. equality, bound ∫(X_t - X_s)² ≤ 2∫drift² + 2∫SI²
-  have h_eq : ∫ ω, (X.process t ω - X.process s ω) ^ 2 ∂μ =
-      ∫ ω, ((∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-             ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) +
-            (X.stoch_integral t ω - X.stoch_integral s ω)) ^ 2 ∂μ := by
-    apply integral_congr_ae
-    filter_upwards [X.integral_form t ht, X.integral_form s hs] with ω ht_eq hs_eq
-    congr 1; rw [ht_eq, hs_eq]; ring
-  rw [h_eq]
-  -- Step 5: Use (a+b)² ≤ 2a² + 2b² pointwise, then split and bound integrals
-  calc ∫ ω, ((∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-       ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) +
-      (X.stoch_integral t ω - X.stoch_integral s ω)) ^ 2 ∂μ
-      ≤ ∫ ω, (2 * (∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-           ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) ^ 2 +
-          2 * (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2) ∂μ := by
-        apply integral_mono_of_nonneg
-        · exact ae_of_all _ (fun ω => sq_nonneg _)
-        · exact (h_drift_sq_int.const_mul 2).add (h_SI_sq_int.const_mul 2)
-        · exact ae_of_all _ (fun ω => by
-            nlinarith [sq_nonneg ((∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-              ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) -
-              (X.stoch_integral t ω - X.stoch_integral s ω))])
-    _ = 2 * ∫ ω, (∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-         ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) ^ 2 ∂μ +
-        2 * ∫ ω, (X.stoch_integral t ω - X.stoch_integral s ω) ^ 2 ∂μ := by
-        rw [integral_add (h_drift_sq_int.const_mul 2) (h_SI_sq_int.const_mul 2),
-            integral_const_mul, integral_const_mul]
-    _ ≤ 2 * (Mμ ^ 2 * (t - s) ^ 2) + 2 * (Mσ ^ 2 * (t - s)) := by
-        have h1 : ∫ ω, (∫ u in Set.Icc 0 t, X.drift u ω ∂volume -
-            ∫ u in Set.Icc 0 s, X.drift u ω ∂volume) ^ 2 ∂μ ≤
-            Mμ ^ 2 * (t - s) ^ 2 := by
-          calc ∫ ω, _ ∂μ ≤ ∫ _ : Ω, Mμ ^ 2 * (t - s) ^ 2 ∂μ :=
-                integral_mono h_drift_sq_int (integrable_const _) h_drift_bdd
-            _ = Mμ ^ 2 * (t - s) ^ 2 := by
-                rw [integral_const]; simp
-        linarith [h_SI_bdd]
-    _ ≤ (2 * Mμ ^ 2 * T + 2 * Mσ ^ 2) * (t - s) := by
-        have h_ts_le_T : t - s ≤ T := le_trans (sub_le_self t hs) ht_le
-        nlinarith [sq_nonneg Mμ, sq_nonneg Mσ, mul_le_mul_of_nonneg_left h_ts_le_T
-          (mul_nonneg (by positivity : (0 : ℝ) ≤ 2 * Mμ ^ 2) h_ts)]
-
 /-! ### Error decomposition for L² convergence
 
-The error siIncrementApprox(u) - itoRemainder(u) decomposes via the telescope
+The error siIncrementApprox(u) - itoRemainderModel(u) decomposes via the telescope
 identity f(u,X_u) - f(0,X_0) = Σ [spatial + time changes], combined with Taylor
 expansion of the spatial changes into:
 
@@ -1085,28 +944,6 @@ private lemma fin_sum_sub_telescope (g : ℕ → ℝ) (n : ℕ) :
     simp only [Fin.val_castSucc, Fin.val_last]
     linarith
 
-/-- If four sequences each tend to 0, then 4·(f₁²+f₂²+f₃²+f₄²) → 0.
-    Used to decompose the Itô error bound into individual error term convergences. -/
-private lemma tendsto_four_sq_sum {f1 f2 f3 f4 : ℕ → ℝ}
-    (h1 : Tendsto f1 atTop (nhds 0))
-    (h2 : Tendsto f2 atTop (nhds 0))
-    (h3 : Tendsto f3 atTop (nhds 0))
-    (h4 : Tendsto f4 atTop (nhds 0)) :
-    Tendsto (fun k => 4 * ((f1 k) ^ 2 + (f2 k) ^ 2 + (f3 k) ^ 2 + (f4 k) ^ 2))
-      atTop (nhds 0) := by
-  have zpow : (0 : ℝ) ^ 2 = 0 := by norm_num
-  have h1' : Tendsto (fun k => (f1 k) ^ 2) atTop (nhds 0) := by
-    have := h1.pow 2; rw [zpow] at this; exact this
-  have h2' : Tendsto (fun k => (f2 k) ^ 2) atTop (nhds 0) := by
-    have := h2.pow 2; rw [zpow] at this; exact this
-  have h3' : Tendsto (fun k => (f3 k) ^ 2) atTop (nhds 0) := by
-    have := h3.pow 2; rw [zpow] at this; exact this
-  have h4' : Tendsto (fun k => (f4 k) ^ 2) atTop (nhds 0) := by
-    have := h4.pow 2; rw [zpow] at this; exact this
-  have hsum := ((h1'.add h2').add h3').add h4'
-  simp only [add_zero] at hsum
-  simpa only [mul_zero] using Tendsto.mul (tendsto_const_nhds (x := (4 : ℝ))) hsum
-
 /-- Algebraic identity for Itô error decomposition.
     Given: integral splitting, remainder definition, and sum decomposition,
     concludes SI - Rem = (∫a - S1) + (∫b - S2) + (∫c - S3) - S4. -/
@@ -1118,7 +955,204 @@ private lemma error_decomp_algebra
     SI - Rem = (int_a - S1) + (int_b - S2) + (int_c - S3) - S4 := by
   linarith
 
-/-- The error identity: siIncrementApprox(u) - itoRemainder(u) equals
+/-- Uniform partition points, including the right endpoint of the last cell,
+    lie below the terminal time. -/
+private lemma partitionPoint_le_terminal (T : ℝ) (hT : 0 ≤ T) (n : ℕ)
+    (i : Fin (n + 1)) :
+    ((i : ℝ) + 1) * T / (n + 1 : ℝ) ≤ T := by
+  have hi_nat : (i : ℕ) + 1 ≤ n + 1 := by omega
+  have hi : (i : ℝ) + 1 ≤ (n : ℝ) + 1 := by exact_mod_cast hi_nat
+  rw [div_le_iff₀ (by positivity : (0 : ℝ) < n + 1)]
+  calc
+    ((i : ℝ) + 1) * T ≤ ((n : ℝ) + 1) * T :=
+      mul_le_mul_of_nonneg_right hi hT
+    _ = T * (↑n + 1) := by ring
+
+private lemma partitionPoint_left_le_terminal (T : ℝ) (hT : 0 ≤ T) (n : ℕ)
+    (i : Fin (n + 1)) :
+    (i : ℝ) * T / (n + 1 : ℝ) ≤ T := by
+  exact (div_le_div_of_nonneg_right
+    (mul_le_mul_of_nonneg_right (by linarith : (i : ℝ) ≤ (i : ℝ) + 1) hT)
+    (by positivity : (0 : ℝ) ≤ n + 1)).trans
+      (partitionPoint_le_terminal T hT n i)
+
+private lemma cappedPartitionTime_terminal_left (T : ℝ) (hT : 0 ≤ T)
+    (n : ℕ) (i : Fin (n + 1)) :
+    cappedPartitionTime T n i T = (i : ℝ) * T / (n + 1 : ℝ) :=
+  by
+    unfold cappedPartitionTime
+    norm_num only [Nat.cast_add, Nat.cast_one]
+    exact min_eq_left (partitionPoint_left_le_terminal T hT n i)
+
+private lemma cappedPartitionTime_terminal_right (T : ℝ) (hT : 0 ≤ T)
+    (n : ℕ) (i : Fin (n + 1)) :
+    cappedPartitionTime T n ((i : ℝ) + 1) T =
+      ((i : ℝ) + 1) * T / (n + 1 : ℝ) :=
+  by
+    unfold cappedPartitionTime
+    norm_num only [Nat.cast_add, Nat.cast_one]
+    exact min_eq_left (partitionPoint_le_terminal T hT n i)
+
+/-- Time Riemann error in the partition proof. -/
+private noncomputable def itoTimeError {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  (∫ s in Set.Icc 0 u, deriv (fun t => f t (X.process s ω)) s ∂volume) -
+    ∑ i : Fin (n + 1),
+      (f (cappedPartitionTime T n ((i : ℝ) + 1) u)
+          (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω) -
+       f (cappedPartitionTime T n i u)
+          (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω))
+
+/-- Drift Riemann error in the partition proof. -/
+private noncomputable def itoDriftError {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  (∫ s in Set.Icc 0 u,
+      deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume) -
+    ∑ i : Fin (n + 1),
+      deriv (fun x => f (cappedPartitionTime T n i u) x)
+          (X.process (cappedPartitionTime T n i u) ω) *
+        (∫ s in Set.Icc (cappedPartitionTime T n i u)
+            (cappedPartitionTime T n ((i : ℝ) + 1) u),
+          X.drift s ω ∂volume)
+
+/-- Weighted quadratic-variation error in the partition proof. -/
+private noncomputable def itoQVError {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  (∫ s in Set.Icc 0 u,
+      (1 / 2) * deriv (deriv (fun x => f s x)) (X.process s ω) *
+        (X.diffusion s ω) ^ 2 ∂volume) -
+    ∑ i : Fin (n + 1),
+      (1 / 2) *
+        deriv (deriv (fun x => f (cappedPartitionTime T n i u) x))
+          (X.process (cappedPartitionTime T n i u) ω) *
+        (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω -
+          X.process (cappedPartitionTime T n i u) ω) ^ 2
+
+/-- Summed second-order Taylor remainder in the partition proof. -/
+private noncomputable def itoTaylorError {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (T : ℝ) (n : ℕ) (u : ℝ) (ω : Ω) : ℝ :=
+  ∑ i : Fin (n + 1),
+    (f (cappedPartitionTime T n i u)
+        (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω) -
+     f (cappedPartitionTime T n i u)
+        (X.process (cappedPartitionTime T n i u) ω) -
+     deriv (fun x => f (cappedPartitionTime T n i u) x)
+        (X.process (cappedPartitionTime T n i u) ω) *
+       (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω -
+        X.process (cappedPartitionTime T n i u) ω) -
+     (1 / 2) *
+       deriv (deriv (fun x => f (cappedPartitionTime T n i u) x))
+         (X.process (cappedPartitionTime T n i u) ω) *
+       (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω -
+        X.process (cappedPartitionTime T n i u) ω) ^ 2)
+
+/-- The finite Taylor-remainder sum is measurable as a function of `ω`. -/
+private lemma itoTaylorError_aesm {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
+    (T : ℝ) (n : ℕ) (u : ℝ) :
+    AEStronglyMeasurable (itoTaylorError X f T n u) μ := by
+  let r : Fin (n + 1) → Ω → ℝ := fun i ω =>
+    f (cappedPartitionTime T n i u)
+        (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω) -
+      f (cappedPartitionTime T n i u)
+        (X.process (cappedPartitionTime T n i u) ω) -
+      deriv (fun x => f (cappedPartitionTime T n i u) x)
+          (X.process (cappedPartitionTime T n i u) ω) *
+        (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω -
+          X.process (cappedPartitionTime T n i u) ω) -
+      (1 / 2) *
+        deriv (deriv (fun x => f (cappedPartitionTime T n i u) x))
+          (X.process (cappedPartitionTime T n i u) ω) *
+        (X.process (cappedPartitionTime T n ((i : ℝ) + 1) u) ω -
+          X.process (cappedPartitionTime T n i u) ω) ^ 2
+  change AEStronglyMeasurable (fun ω => ∑ i, r i ω) μ
+  have hr : ∀ i, AEStronglyMeasurable (r i) μ := by
+    intro i
+    let ti := cappedPartitionTime T n i u
+    let ti1 := cappedPartitionTime T n ((i : ℝ) + 1) u
+    have hXi := process_aesm X ti
+    have hXi1 := process_aesm X ti1
+    have hf0 := (hf_x ti).continuous.comp_aestronglyMeasurable hXi
+    have hf1 := (hf_x ti).continuous.comp_aestronglyMeasurable hXi1
+    have hf' := (contDiff_two_deriv_continuous (hf_x ti)).comp_aestronglyMeasurable hXi
+    have hf'' :=
+      (contDiff_two_snd_deriv_continuous (hf_x ti)).comp_aestronglyMeasurable hXi
+    have hΔX := hXi1.sub hXi
+    exact ((hf1.sub hf0).sub (hf'.mul hΔX)).sub
+      ((hf''.const_mul (1 / 2)).mul (hΔX.pow 2))
+  exact (Finset.aestronglyMeasurable_sum Finset.univ fun i _ => hr i).congr
+    (ae_of_all _ fun ω => Finset.sum_apply ω Finset.univ _)
+
+/-- Pathwise integrability needed by the four-term Itô error decomposition. -/
+private structure ItoErrorIntegrability {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ) (u : ℝ) : Prop where
+  time : ∀ᵐ ω ∂μ, IntegrableOn
+    (fun s => deriv (fun t => f t (X.process s ω)) s) (Set.Icc 0 u) volume
+  drift : ∀ᵐ ω ∂μ, IntegrableOn
+    (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
+    (Set.Icc 0 u) volume
+  diffusion : ∀ᵐ ω ∂μ, IntegrableOn
+    (fun s => (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
+      (X.diffusion s ω) ^ 2) (Set.Icc 0 u) volume
+
+/-- Continuity and uniform coefficient bounds provide all pathwise integrability
+    hypotheses used by the partition error decomposition. -/
+private lemma itoErrorIntegrability_of_bounds {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ) (u : ℝ) (hu : 0 ≤ u)
+    (hf_t_cont : Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1))
+    (hf'_cont : Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2))
+    (hf''_cont :
+      Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
+    {Mμ Mσ Mf' Mf'' : ℝ}
+    (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
+    (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
+    (hMf' : ∀ t x, |deriv (fun x => f t x) x| ≤ Mf')
+    (hMf'' : ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ Mf'')
+    (hMf'_nn : 0 ≤ Mf') (hMf''_nn : 0 ≤ Mf'') :
+    ItoErrorIntegrability X f u := by
+  have hIcc_finite : volume (Set.Icc (0 : ℝ) u) ≠ ⊤ := by
+    rw [Real.volume_Icc]
+    exact ENNReal.ofReal_ne_top
+  refine ⟨?_, ?_, ?_⟩
+  · filter_upwards [X.process_continuous] with ω hω
+    exact (hf_t_cont.comp (continuous_id.prodMk hω)).continuousOn.integrableOn_compact
+      isCompact_Icc
+  · filter_upwards [X.process_continuous] with ω hω
+    exact Integrable.mono'
+      (show IntegrableOn (fun _ => Mf' * Mμ) _ _ from integrableOn_const hIcc_finite)
+      ((hf'_cont.comp (continuous_id.prodMk hω)).aestronglyMeasurable.restrict.mul
+        (X.drift_time_integrable ω u hu).aestronglyMeasurable)
+      (ae_of_all _ fun s => le_trans (norm_mul_le _ _) (by
+        simp only [Real.norm_eq_abs]
+        exact mul_le_mul (hMf' s _) (hMμ s ω) (abs_nonneg _) hMf'_nn))
+  · filter_upwards [X.process_continuous] with ω hω
+    have h_half_f'' : Continuous (fun s =>
+        (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω)) :=
+      continuous_const.mul (hf''_cont.comp (continuous_id.prodMk hω))
+    exact Integrable.mono'
+      (show IntegrableOn (fun _ => 1 / 2 * Mf'' * Mσ ^ 2) _ _ from
+        integrableOn_const hIcc_finite)
+      (h_half_f''.aestronglyMeasurable.restrict.mul
+        (X.diffusion_sq_time_integrable ω u hu).aestronglyMeasurable)
+      (ae_of_all _ fun s => by
+        have h_abs1 : |1 / 2 * deriv (deriv (fun x => f s x)) (X.process s ω)| =
+            1 / 2 * |deriv (deriv (fun x => f s x)) (X.process s ω)| := by
+          rw [abs_mul, abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
+        have h_abs2 : |(X.diffusion s ω) ^ 2| = (X.diffusion s ω) ^ 2 :=
+          abs_of_nonneg (sq_nonneg _)
+        rw [Real.norm_eq_abs, abs_mul, h_abs1, h_abs2]
+        exact mul_le_mul
+          (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
+          (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
+          (sq_nonneg _)
+          (mul_nonneg (by norm_num) hMf''_nn))
+
+/-- The error identity: siIncrementApprox(u) - itoRemainderModel(u) equals
     the sum of time-Riemann + drift-Riemann + QV errors minus the Taylor remainder.
 
     This follows from the telescope identity
@@ -1127,58 +1161,16 @@ private lemma error_decomp_algebra
 
     The bound is a.e. because the proof uses `integral_form` (X = X₀ + ∫drift + SI)
     which holds a.e. in ω. -/
-private lemma ito_error_decomposition {F : Filtration Ω ℝ}
+private lemma ito_error_identity {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
     (_hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
     (T : ℝ) (hT : 0 < T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u) (huT : u ≤ T)
-    (hint_t : ∀ᵐ ω ∂μ, IntegrableOn
-      (fun s => deriv (fun t => f t (X.process s ω)) s) (Set.Icc 0 u) volume)
-    (hint_d : ∀ᵐ ω ∂μ, IntegrableOn
-      (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
-      (Set.Icc 0 u) volume)
-    (hint_σ : ∀ᵐ ω ∂μ, IntegrableOn
-      (fun s => (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-        (X.diffusion s ω) ^ 2) (Set.Icc 0 u) volume) :
+    (hint : ItoErrorIntegrability X f u) :
     ∀ᵐ ω ∂μ,
-    (siIncrementApprox X f T n u ω - itoRemainder X f u ω)^2 ≤
-    4 * ((∫ s in Set.Icc 0 u,
-        deriv (fun t => f t (X.process s ω)) s ∂volume -
-      ∑ i : Fin (n + 1),
-        (f (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) -
-         f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)))^2 +
-    (∫ s in Set.Icc 0 u,
-        deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-      ∑ i : Fin (n + 1),
-        deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x)
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          X.drift s ω ∂volume))^2 +
-    (∫ s in Set.Icc 0 u,
-        (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-        (X.diffusion s ω) ^ 2 ∂volume -
-      ∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)^2 +
-    (∑ i : Fin (n + 1),
-        (f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) -
-         f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) -
-         deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x)
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) -
-         (1 : ℝ) / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2))^2) := by
+      siIncrementApprox X f T n u ω - itoRemainderModel X f u ω =
+        itoTimeError X f T n u ω + itoDriftError X f T n u ω +
+          itoQVError X f T n u ω - itoTaylorError X f T n u ω := by
   -- Step 0: Get integral_form at all partition times (a.e.)
   -- For each partition time τᵢ = min(i·T/(n+1), u), we need X(τᵢ) = X₀ + ∫drift + SI(τᵢ)
   have h_ae : ∀ᵐ ω ∂μ, ∀ i : Fin (n + 2),
@@ -1188,52 +1180,15 @@ private lemma ito_error_decomposition {F : Filtration Ω ℝ}
       X.stoch_integral (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω := by
     rw [ae_all_iff]; intro i
     exact X.integral_form _ (le_min (by positivity) hu)
-  filter_upwards [h_ae, hint_t, hint_d, hint_σ] with ω hω hint_t hint_d hint_σ
+  filter_upwards [h_ae, hint.time, hint.drift, hint.diffusion]
+    with ω hω hint_t hint_d hint_σ
   -- Name the four error terms
-  set E1 := ∫ s in Set.Icc 0 u,
-      deriv (fun t => f t (X.process s ω)) s ∂volume -
-    ∑ i : Fin (n + 1),
-      (f (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) -
-       f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω)) with hE1_def
-  set E2 := ∫ s in Set.Icc 0 u,
-      deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-    ∑ i : Fin (n + 1),
-      deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x)
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-      (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-        X.drift s ω ∂volume) with hE2_def
-  set E3 := ∫ s in Set.Icc 0 u,
-      (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-      (X.diffusion s ω) ^ 2 ∂volume -
-    ∑ i : Fin (n + 1),
-      (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-      (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-       X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2 with hE3_def
-  set E4 := ∑ i : Fin (n + 1),
-      (f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω) -
-       f (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) -
-       deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x)
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) -
-       (1 : ℝ) / 2 *
-        deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) with hE4_def
-  -- Step 1: The error equals E1 + E2 + E3 - E4
-  -- (From telescope identity + Taylor expansion + integral_form)
-  suffices h_ident : siIncrementApprox X f T n u ω - itoRemainder X f u ω =
-      E1 + E2 + E3 - E4 by
-    -- Step 2: Apply four-term Cauchy-Schwarz inequality
-    rw [h_ident]
-    exact four_sq_sub_bound E1 E2 E3 E4
+  set E1 := itoTimeError X f T n u ω with hE1_def
+  set E2 := itoDriftError X f T n u ω with hE2_def
+  set E3 := itoQVError X f T n u ω with hE3_def
+  set E4 := itoTaylorError X f T n u ω with hE4_def
+  change siIncrementApprox X f T n u ω - itoRemainderModel X f u ω =
+    E1 + E2 + E3 - E4
   -- Step 1: From integral form (hω), derive ΔSI_i = ΔX_i - (∫₀^{τ_{i+1}} - ∫₀^{τ_i}) drift
   -- where τ_i = min(i·T/(n+1), u)
   have h_delta_si : ∀ i : Fin (n + 1),
@@ -1288,8 +1243,8 @@ private lemma ito_error_decomposition {F : Filtration Ω ℝ}
     simp only [Pi.add_apply] at h12 h123
     linarith
   -- Step 5: The identity follows from error_decomp_algebra
-  -- We need: h_rem (itoRemainder unfolds) and h_sum (combined sum telescopes)
-  have h_rem : itoRemainder X f u ω = f u (X.process u ω) - f 0 (X.process 0 ω) -
+  -- We need: h_rem (itoRemainderModel unfolds) and h_sum (combined sum telescopes)
+  have h_rem : itoRemainderModel X f u ω = f u (X.process u ω) - f 0 (X.process 0 ω) -
     ∫ s in Set.Icc 0 u,
       (deriv (fun t => f t (X.process s ω)) s +
        deriv (fun x => f s x) (X.process s ω) * X.drift s ω +
@@ -1334,7 +1289,8 @@ private lemma ito_error_decomposition {F : Filtration Ω ℝ}
     E4 + siIncrementApprox X f T n u ω =
     f u (X.process u ω) - f 0 (X.process 0 ω) := by
     -- Unfold E4 and siIncrementApprox to expose their sums
-    rw [hE4_def, siIncrementApprox]
+    rw [hE4_def, itoTaylorError, siIncrementApprox]
+    simp only [cappedPartitionTime]
     -- Combine all 5 sums into one
     simp only [← Finset.sum_add_distrib]
     -- Per-summand identity: rewrite unclamped→clamped, then algebra
@@ -1378,202 +1334,25 @@ private lemma ito_error_decomposition {F : Filtration Ω ℝ}
   -- h_split: ∫abc = ∫a + ∫b + ∫c
   -- h_sum: ∑S1 + ∑S2 + ∑S3 + E4 + SI = f_u - f_0
   -- Goal: SI - Rem = E1 + E2 + E3 - E4
+  simp only [itoTimeError, itoDriftError, itoQVError, cappedPartitionTime] at hE1_def hE2_def hE3_def
   linarith [hE1_def, hE2_def, hE3_def, h_rem, h_split, h_sum]
 
-/-- Capped partition QV ≤ uncapped partition QV + boundary increment².
-    The capped partition `min(iΔ, u)` sums match uncapped for `i < j*`,
-    the `j*`-th term gives `(X(u) - X(bdy_pt))²`, and terms beyond vanish. -/
-private lemma capped_qv_le_uncapped {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (T : ℝ) (hT : 0 < T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u) (_huT : u ≤ T)
-    (ω : Ω) :
-    ∑ i : Fin (n + 1),
-      (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-       X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2 ≤
-    (∑ i : Fin (n + 1),
-      (X.process ((↑(i : ℕ) + 1) * T / ↑(n + 1)) ω -
-       X.process (↑(i : ℕ) * T / ↑(n + 1)) ω) ^ 2) +
-    (X.process u ω -
-     X.process (↑(Nat.floor (u * ↑(n + 1) / T)) * T / ↑(n + 1)) ω) ^ 2 := by
-  set N := n
-  have hN_pos : (0 : ℝ) < ↑(N + 1) := Nat.cast_pos.mpr (Nat.succ_pos _)
-  have hΔ_pos : (0 : ℝ) < T / ↑(N + 1) := div_pos hT hN_pos
-  set j := Nat.floor (u * ↑(N + 1) / T)
-  -- j * Δ ≤ u
-  have hj_le : ↑j * T / ↑(N + 1) ≤ u := by
-    have h_floor := Nat.floor_le (show 0 ≤ u * ↑(N + 1) / T from by positivity)
-    calc ↑j * T / ↑(N + 1) = ↑j * (T / ↑(N + 1)) := by ring
-      _ ≤ (u * ↑(N + 1) / T) * (T / ↑(N + 1)) :=
-          mul_le_mul_of_nonneg_right h_floor hΔ_pos.le
-      _ = u := by field_simp
-  -- (j+1) * Δ > u
-  have hj1_gt : u < (↑j + 1) * T / ↑(N + 1) := by
-    have h_floor : u * ↑(N + 1) / T < (↑j : ℝ) + 1 :=
-      Nat.lt_floor_add_one (u * ↑(N + 1) / T)
-    calc u = (u * ↑(N + 1) / T) * (T / ↑(N + 1)) := by field_simp
-      _ < ((↑j : ℝ) + 1) * (T / ↑(N + 1)) :=
-          mul_lt_mul_of_pos_right h_floor hΔ_pos
-      _ = (↑j + 1) * T / ↑(N + 1) := by ring
-  -- Helper: (i+1)*T/(N+1) ≤ u when i+1 ≤ j
-  have h_le_u : ∀ (i : ℕ), i + 1 ≤ j → (↑i + 1 : ℝ) * T / ↑(N + 1) ≤ u := by
-    intro i hi
-    calc (↑i + 1 : ℝ) * T / ↑(N + 1) ≤ ↑j * T / ↑(N + 1) := by
-          apply div_le_div_of_nonneg_right _ hN_pos.le
-          exact mul_le_mul_of_nonneg_right (by exact_mod_cast hi) hT.le
-      _ ≤ u := hj_le
-  -- Helper: u ≤ i*T/(N+1) when i ≥ j+1
-  have h_ge_u : ∀ (i : ℕ), j + 1 ≤ i → u ≤ (↑i : ℝ) * T / ↑(N + 1) := by
-    intro i hi
-    calc u ≤ (↑j + 1) * T / ↑(N + 1) := le_of_lt hj1_gt
-      _ ≤ (↑i : ℝ) * T / ↑(N + 1) := by
-          apply div_le_div_of_nonneg_right _ hN_pos.le
-          exact mul_le_mul_of_nonneg_right (by exact_mod_cast hi) hT.le
-  -- Term-by-term bound
-  suffices h_tw : ∀ i : Fin (N + 1),
-      (X.process (min ((↑(i : ℕ) + 1) * T / ↑(N + 1)) u) ω -
-       X.process (min (↑(i : ℕ) * T / ↑(N + 1)) u) ω) ^ 2 ≤
-      (X.process ((↑(i : ℕ) + 1) * T / ↑(N + 1)) ω -
-       X.process (↑(i : ℕ) * T / ↑(N + 1)) ω) ^ 2 +
-      if i.val = j then (X.process u ω -
-        X.process (↑j * T / ↑(N + 1)) ω) ^ 2 else 0 by
-    -- Sum both sides and bound indicator sum
-    have h1 : ∑ i : Fin (N + 1), _ ≤
-        ∑ i : Fin (N + 1),
-        ((X.process ((↑(i : ℕ) + 1) * T / ↑(N + 1)) ω -
-         X.process (↑(i : ℕ) * T / ↑(N + 1)) ω) ^ 2 +
-        if i.val = j then (X.process u ω -
-          X.process (↑j * T / ↑(N + 1)) ω) ^ 2 else 0) :=
-      Finset.sum_le_sum fun i _ => h_tw i
-    have h2 : ∑ i : Fin (N + 1),
-        ((X.process ((↑(i : ℕ) + 1) * T / ↑(N + 1)) ω -
-         X.process (↑(i : ℕ) * T / ↑(N + 1)) ω) ^ 2 +
-        if i.val = j then (X.process u ω -
-          X.process (↑j * T / ↑(N + 1)) ω) ^ 2 else 0) =
-        (∑ i : Fin (N + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(N + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(N + 1)) ω) ^ 2) +
-        ∑ i : Fin (N + 1),
-          if i.val = j then (X.process u ω -
-            X.process (↑j * T / ↑(N + 1)) ω) ^ 2 else 0 :=
-      Finset.sum_add_distrib
-    -- Indicator sum ≤ boundary²
-    have h3 : ∑ i : Fin (N + 1),
-        (if i.val = j then (X.process u ω -
-          X.process (↑j * T / ↑(N + 1)) ω) ^ 2 else 0) ≤
-        (X.process u ω - X.process (↑j * T / ↑(N + 1)) ω) ^ 2 := by
-      by_cases hj_lt : j < N + 1
-      · have : ∀ i : Fin (N + 1), (i.val = j) = (i = ⟨j, hj_lt⟩) := fun i =>
-          propext ⟨fun h => Fin.ext h, fun h => congr_arg Fin.val h⟩
-        simp_rw [this]
-        simp [Finset.sum_ite_eq', Finset.mem_univ]
-      · have : ∀ i : Fin (N + 1), i.val ≠ j := fun i => by omega
-        simp only [this, ite_false, Finset.sum_const_zero]
-        exact sq_nonneg _
-    linarith
-  -- Prove term-by-term bound
-  intro i
-  by_cases hi_lt : i.val + 1 ≤ j
-  · -- Case i < j: both endpoints ≤ u, so capped = uncapped
-    have h1 := h_le_u i.val hi_lt
-    have h2 : (↑(i : ℕ) : ℝ) * T / ↑(N + 1) ≤ u := by
-      calc (↑(i : ℕ) : ℝ) * T / ↑(N + 1) ≤ (↑(i : ℕ) + 1) * T / ↑(N + 1) := by
-            apply div_le_div_of_nonneg_right _ hN_pos.le
-            nlinarith
-        _ ≤ u := h1
-    rw [min_eq_left h1, min_eq_left h2, if_neg (by omega)]
-    linarith
-  · push_neg at hi_lt
-    by_cases hi_eq : i.val = j
-    · -- Case i = j: top endpoint ≥ u so min = u, bottom ≤ u so min = left
-      have h_i_eq_j : (↑(i : ℕ) : ℝ) = (↑j : ℝ) := by exact_mod_cast hi_eq
-      have h_top : u ≤ (↑(i : ℕ) + 1) * T / ↑(N + 1) := by
-        rw [h_i_eq_j]; exact le_of_lt hj1_gt
-      have h_bot : ↑(i : ℕ) * T / ↑(N + 1) ≤ u := by
-        rw [h_i_eq_j]; exact hj_le
-      rw [min_eq_right h_top, min_eq_left h_bot, if_pos hi_eq]
-      conv_rhs => rw [show (↑j : ℝ) = ↑(i : ℕ) from h_i_eq_j.symm]
-      linarith [sq_nonneg (X.process ((↑(i : ℕ) + 1) * T / ↑(N + 1)) ω -
-                            X.process (↑(i : ℕ) * T / ↑(N + 1)) ω)]
-    · -- Case i > j: both endpoints ≥ u, so min = u, capped = 0
-      have hi_ge : j + 1 ≤ i.val := by omega
-      have h1 : u ≤ (↑(i : ℕ) + 1) * T / ↑(N + 1) := by
-        convert h_ge_u (i.val + 1) (by omega) using 2
-        push_cast; ring
-      have h2 : u ≤ ↑(i : ℕ) * T / ↑(N + 1) := h_ge_u i.val hi_ge
-      rw [min_eq_right h1, min_eq_right h2, sub_self,
-          zero_pow (by norm_num : 2 ≠ 0), if_neg (by omega)]
-      exact add_nonneg (sq_nonneg _) le_rfl
-
-/-- Capped discrete QV sum is AEStronglyMeasurable. -/
-lemma capped_discrete_qv_aesm {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (T : ℝ) (n : ℕ) (u : ℝ) :
-    AEStronglyMeasurable (fun ω =>
-      ∑ i : Fin (n + 1),
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) μ := by
-  exact (aestronglyMeasurable_sum (μ := μ) Finset.univ
-    (f := fun (i : Fin (n + 1)) (ω : Ω) =>
-      (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-       X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)
-    (fun i _ => ((process_aesm X _).sub (process_aesm X _)).pow 2)).congr
-    (ae_of_all _ fun ω => Finset.sum_apply ω Finset.univ _)
-
-/-- (Capped discrete QV - QV(u))² is integrable.
-    Proof: (a-b)² ≤ 2a²+2b², Cauchy-Schwarz for sum², quartic bounds. -/
-lemma capped_qv_diff_sq_integrable {F : Filtration Ω ℝ}
+/-- Four-square consequence of the exact Itô partition error identity. -/
+private lemma ito_error_decomposition {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
-    {Mμ : ℝ} (hMμ : ∀ t ω, |X.drift t ω| ≤ Mμ)
-    {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
-    (T : ℝ) (hT : 0 < T) (n : ℕ)
-    (u : ℝ) (hu : 0 ≤ u) (_huT : u ≤ T) :
-    Integrable (fun ω =>
-      (∑ i : Fin (n + 1),
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2 -
-       X.quadraticVariation u ω) ^ 2) μ := by
-  set Sk := fun ω => ∑ i : Fin (n + 1),
-    (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-     X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2
-  set QVu := fun ω => X.quadraticVariation u ω
-  -- (capped QV sum)² integrable via Cauchy-Schwarz + quartic bounds
-  have hSk_sq_int : Integrable (fun ω => Sk ω ^ 2) μ := by
-    have hn_pos : (0 : ℝ) < ↑(n + 1) := by positivity
-    have hCS : ∀ ω, Sk ω ^ 2 ≤ ↑(n + 1) * ∑ i : Fin (n + 1),
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 4 := by
-      intro ω
-      have h := @sq_sum_le_card_mul_sum_sq _ ℝ _ _ _ _ Finset.univ
-        (fun i : Fin (n + 1) =>
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)
-      simp only [Finset.card_univ, Fintype.card_fin] at h
-      calc Sk ω ^ 2 ≤ ↑(n + 1) * ∑ i,
-            ((X.process _ ω - X.process _ ω) ^ 2) ^ 2 := h
-        _ = ↑(n + 1) * ∑ i,
-            (X.process _ ω - X.process _ ω) ^ 4 := by
-          congr 1; exact Finset.sum_congr rfl fun i _ => by ring
-    have hΔX4_int : ∀ i : Fin (n + 1),
-        Integrable (fun ω => (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-          X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 4) μ := fun i =>
-      process_increment_fourth_integrable X hMμ hMσ _ _
-        (le_min (by positivity) hu)
-        (min_le_min_right u (div_le_div_of_nonneg_right
-          (mul_le_mul_of_nonneg_right (by linarith : (↑(i : ℕ) : ℝ) ≤ ↑(i : ℕ) + 1) hT.le)
-          hn_pos.le))
-    exact ((integrable_finset_sum _ fun i _ => hΔX4_int i).const_mul _).mono'
-      ((capped_discrete_qv_aesm X T n u).pow 2)
-      (ae_of_all _ fun ω => by
-        rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]; exact hCS ω)
-  -- QV(u)² integrable
-  have hQVu_sq_int : Integrable (fun ω => QVu ω ^ 2) μ := qv_sq_integrable X hMσ u hu
-  -- (Sk - QVu)² ≤ 2·Sk² + 2·QVu², both integrable
-  have h_bound : ∀ ω, (Sk ω - QVu ω) ^ 2 ≤ 2 * Sk ω ^ 2 + 2 * QVu ω ^ 2 := by
-    intro ω; nlinarith [sq_nonneg (Sk ω + QVu ω)]
-  exact ((hSk_sq_int.const_mul 2).add (hQVu_sq_int.const_mul 2)).mono'
-    ((capped_discrete_qv_aesm X T n u).sub (qv_aesm X u hu) |>.pow 2)
-    (ae_of_all _ fun ω => by
-      rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
-      exact h_bound ω)
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
+    (T : ℝ) (hT : 0 < T) (n : ℕ) (u : ℝ) (hu : 0 ≤ u) (huT : u ≤ T)
+    (hint : ItoErrorIntegrability X f u) :
+    ∀ᵐ ω ∂μ,
+      (siIncrementApprox X f T n u ω - itoRemainderModel X f u ω) ^ 2 ≤
+        4 * ((itoTimeError X f T n u ω) ^ 2 +
+          (itoDriftError X f T n u ω) ^ 2 +
+          (itoQVError X f T n u ω) ^ 2 +
+          (itoTaylorError X f T n u ω) ^ 2) := by
+  filter_upwards [ito_error_identity X f hf_x T hT n u hu huT hint] with ω hω
+  rw [hω]
+  exact four_sq_sub_bound _ _ _ _
 
 /-- If f = g + h pointwise a.e., then ∫f² ≤ 2∫g² + 2∫h²
     (from the pointwise inequality (a+b)² ≤ 2a²+2b²). -/
@@ -1595,38 +1374,82 @@ private lemma integral_sq_le_of_eq_add
         rw [integral_add (hg_sq.const_mul 2) (hh_sq.const_mul 2),
             integral_const_mul, integral_const_mul]
 
+/-- The sum of two square-integrable errors converging to zero in `L²` has the
+same properties. -/
+private theorem add_L2_convergence
+    (e a b : ℕ → Ω → ℝ)
+    (heq : ∀ n, e n = a n + b n)
+    (ha_meas : ∀ n, AEStronglyMeasurable (a n) μ)
+    (hb_meas : ∀ n, AEStronglyMeasurable (b n) μ)
+    (ha_int : ∀ n, Integrable (fun ω => (a n ω) ^ 2) μ)
+    (hb_int : ∀ n, Integrable (fun ω => (b n ω) ^ 2) μ)
+    (ha_lim : Filter.Tendsto
+      (fun n => ∫ ω, (a n ω) ^ 2 ∂μ) atTop (nhds 0))
+    (hb_lim : Filter.Tendsto
+      (fun n => ∫ ω, (b n ω) ^ 2 ∂μ) atTop (nhds 0)) :
+    (∀ n, Integrable (fun ω => (e n ω) ^ 2) μ) ∧
+      Filter.Tendsto (fun n => ∫ ω, (e n ω) ^ 2 ∂μ) atTop (nhds 0) := by
+  have he_int : ∀ n, Integrable (fun ω => (e n ω) ^ 2) μ := by
+    intro n
+    rw [heq n]
+    exact (((ha_int n).const_mul 2).add ((hb_int n).const_mul 2)).mono'
+      (((ha_meas n).add (hb_meas n)).pow 2)
+      (ae_of_all _ fun ω => by
+        rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
+        simp only [Pi.add_apply]
+        nlinarith [sq_nonneg (a n ω - b n ω)])
+  refine ⟨he_int, ?_⟩
+  have hle : ∀ n, ∫ ω, (e n ω) ^ 2 ∂μ ≤
+      2 * ∫ ω, (a n ω) ^ 2 ∂μ + 2 * ∫ ω, (b n ω) ^ 2 ∂μ :=
+    fun n => integral_sq_le_of_eq_add
+      (fun ω => congrFun (heq n) ω) (ha_int n) (hb_int n)
+  have hlim : Filter.Tendsto (fun n =>
+      2 * ∫ ω, (a n ω) ^ 2 ∂μ + 2 * ∫ ω, (b n ω) ^ 2 ∂μ)
+      atTop (nhds 0) := by
+    simpa only [mul_zero, zero_add] using
+      (ha_lim.const_mul 2).add (hb_lim.const_mul 2)
+  exact squeeze_zero (fun n => integral_nonneg fun ω => sq_nonneg _) hle hlim
+
 set_option maxHeartbeats 3200000 in
 /-- The SI-increment approximation converges to the Itô formula remainder in L².
-    Error decomposition: M_n(u) - itoRemainder(u) consists of:
+    Error decomposition: M_n(u) - itoRemainderModel(u) consists of:
     1. [∫ ∂_t f ds - Σ time_terms] (time Riemann error)
     2. [∫ f'·μ ds - Σ f'·ΔD] (drift Riemann error)
     3. [∫ ½f''σ² ds - Σ ½f''·(ΔX)²] (weighted QV error)
     4. [-Σ Rᵢ] (Taylor remainders)
 
-    **Proof**: `tendsto_of_subseq_tendsto` + `fatou_squeeze_tendsto_zero`.
-    Extract QV-a.e.-convergent subsequence, show error² → 0 a.e. (from
-    path continuity + joint continuity of derivatives + QV convergence),
-    bound by integrable dominator, apply Fatou squeeze. -/
+    Each error is shown directly to converge to zero in `L²`; the four-square
+    inequality then gives convergence of their sum. -/
 theorem si_increment_L2_convergence {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (f : ℝ → ℝ → ℝ)
-    (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M)
-    (hdrift_bdd : ∃ M : ℝ, ∀ t ω, |X.drift t ω| ≤ M)
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (hf_xx_bdd : ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M)
-    (hf_t_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun s => f s x) t| ≤ M)
-    (hf_t_cont : Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1))
-    (hf'_cont : Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2))
-    (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
+    (X : ItoProcessModel F μ) (f : ℝ → ℝ → ℝ)
+    (H : ItoFormulaRegularity X f)
     (T : ℝ) (hT : 0 < T)
-    (u : ℝ) (hu : 0 ≤ u) (huT : u ≤ T)
-    (hrem_int : Integrable (itoRemainder X f u) μ)
-    (hrem_sq_int : Integrable (fun ω => (itoRemainder X f u ω)^2) μ) :
+    (hrem_int : Integrable (itoRemainderModel X f T) μ)
+    (hrem_sq_int : Integrable (fun ω => (itoRemainderModel X f T ω)^2) μ) :
     Filter.Tendsto
-      (fun n => ∫ ω, (siIncrementApprox X f T n u ω - itoRemainder X f u ω)^2 ∂μ)
+      (fun n => ∫ ω, (siIncrementApprox X f T n T ω - itoRemainderModel X f T ω)^2 ∂μ)
       atTop (nhds 0) := by
+  let u := T
+  have hu : 0 ≤ u := by simpa [u] using hT.le
+  have huT : u ≤ T := by simp [u]
+  change Filter.Tendsto
+    (fun n => ∫ ω, (siIncrementApprox X f T n u ω -
+      itoRemainderModel X f u ω)^2 ∂μ) atTop (nhds 0)
+  have hrem_int_u : Integrable (itoRemainderModel X f u) μ := by
+    simpa [u] using hrem_int
+  have hrem_sq_int_u : Integrable (fun ω => (itoRemainderModel X f u ω)^2) μ := by
+    simpa [u] using hrem_sq_int
+  let hf_t := H.time_differentiable
+  let hf_x := H.space_contDiff
+  let hdiff_bdd := H.diffusion_bounded
+  let hdrift_bdd := H.drift_bounded
+  let hf_x_bdd := H.space_deriv_bounded
+  let hf_xx_bdd := H.space_second_deriv_bounded
+  let hf_t_bdd := H.time_deriv_bounded
+  let hf_t_cont := H.time_deriv_continuous
+  let hf'_cont := H.space_deriv_continuous
+  let hf''_cont := H.space_second_deriv_continuous
   -- Extract explicit bounds
   obtain ⟨Mσ, hMσ⟩ := hdiff_bdd
   obtain ⟨Mμ, hMμ⟩ := hdrift_bdd
@@ -1641,506 +1464,147 @@ theorem si_increment_L2_convergence {F : Filtration Ω ℝ}
   have hMμ_nn : 0 ≤ Mμ := by
     have ω₀ : Ω := Classical.arbitrary Ω
     linarith [abs_nonneg (X.drift 0 ω₀), hMμ 0 ω₀]
-  have hMσ_nn : 0 ≤ Mσ := by
-    have ω₀ : Ω := Classical.arbitrary Ω
-    linarith [abs_nonneg (X.diffusion 0 ω₀), hMσ 0 ω₀]
-  -- Step 1: Apply tendsto_of_subseq_tendsto
-  apply tendsto_of_subseq_tendsto
-  intro ns hns
-  -- Step 2: QV L² convergence along ns
-  have h_qv_L2_ns := (ito_process_discrete_qv_L2_convergence X hMμ hMσ T hT).comp hns
-  -- Step 3: Double extraction for a.e. convergence (uncapped + capped QV)
-  -- Step 3a: Extract uncapped QV a.e.-convergent subsequence via L2_to_ae_subseq
-  obtain ⟨ms₁, hms₁, h_qv_ae₁⟩ := L2_to_ae_subseq h_qv_L2_ns
-    (fun n => qv_diff_sq_integrable X hMμ hMσ T hT (ns n))
-    (fun n => discrete_qv_aesm X T (ns n))
-    (qv_aesm X T hT.le)
-  -- Step 3b: Capped QV L² convergence along ns ∘ ms₁
-  have h_capped_L2 := (capped_discrete_qv_L2_convergence X hMμ hMσ T u hT hu huT).comp
-    (hns.comp hms₁.tendsto_atTop)
-  -- Step 3c: Extract capped QV a.e.-convergent subsequence along ns ∘ ms₁
-  obtain ⟨ms₂, hms₂, h_capped_qv_ae⟩ := L2_to_ae_subseq h_capped_L2
-    (fun n => capped_qv_diff_sq_integrable X hMμ hMσ T hT (ns (ms₁ n)) u hu huT)
-    (fun n => capped_discrete_qv_aesm X T (ns (ms₁ n)) u)
-    (qv_aesm X u hu)
-  -- Step 3e: E3 weighted QV error converges in L²
-  -- E3(n,ω) = ∫ (1/2)f''(s,X(s))σ² ds - Σ (1/2)f''(τᵢ,X(τᵢ))(ΔXᵢ)²
-  -- Proved via: E3 = (Riemann error A) + (weighted QV discrepancy B)
-  --   E[A²] → 0 by DCT (A bounded, A → 0 a.e. by UC of f'')
-  --   E[B²] → 0 by conditional isometry (cross terms vanish) + drift bounds
-  -- Decompose E3 = A + B where:
-  --   A = ∫½f″σ²ds − Σ½f″ᵢ·QVᵢ  (Riemann error, bounded, → 0 a.e.)
-  --   B = Σ½f″ᵢ·(QVᵢ − (ΔXᵢ)²)  (QV discrepancy, E[B²] ≤ C/n)
-  -- Notation: τ_i = min(i·T/(n+1), u), QVᵢ = ∫_{τᵢ}^{τᵢ₊₁} σ²
-  -- Define A(n) and B(n) and the bound constant
-  set C_A := (1 : ℝ) / 2 * Mf'' * Mσ ^ 2 * u with hCA_def
-  -- C_B bounds E[B²]: E[B²] ≤ C_B · T / (n+1)
-  -- C_B = (3/4)·(Mf''²·8Mσ⁴·u + 4Mf''²Mμ²Mσ²·u·T + Mf''²Mμ⁴u²·T)
+  have herror_int : ItoErrorIntegrability X f u :=
+    itoErrorIntegrability_of_bounds X f u hu hf_t_cont hf'_cont hf''_cont
+      hMμ hMσ hMf' hMf'' hMf'_nn hMf''_nn
+  have h_proc_meas : ∀ t, Measurable (X.process t) :=
+    fun t => (X.process_adapted t).mono (F.le_ambient t) le_rfl
+  let bT : ℝ → ℝ → ℝ := fun s y => deriv (fun t => f t y) s
+  have h_time := frozenPathRiemannError_L2_convergence bT X.process Mft T u
+    hMft_nn hMft (by simpa only [bT] using hf_t_cont)
+    h_proc_meas X.process_continuous hT hu huT
+  have h_time_eq : ∀ n ω, itoTimeError X f T n u ω =
+      frozenPathRiemannError bT X.process T n u ω := by
+    intro n ω
+    simp only [itoTimeError, frozenPathRiemannError, cappedPartitionTime, bT]
+    congr 1
+    apply Finset.sum_congr rfl
+    intro i _
+    obtain ⟨hτ_le, _, _, _, _⟩ :=
+      capped_partition_cell_geometry hT hu (by omega) i
+    exact ftc_set_integral
+      (hf_t (X.process
+        (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω))
+      (hf_t_cont.comp (continuous_id.prodMk continuous_const)) hτ_le
+  have h_E1_sq_int : ∀ n, Integrable
+      (fun ω => (itoTimeError X f T n u ω) ^ 2) μ := by
+    intro n
+    simpa only [h_time_eq] using h_time.2.1 n
+  have h_E1_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (itoTimeError X f T n u ω) ^ 2 ∂μ)
+      atTop (nhds 0) := by
+    simpa only [h_time_eq] using h_time.2.2
+  let cD : ℝ → Ω → ℝ := fun s ω =>
+    deriv (fun x => f s x) (X.process s ω)
+  let aD : ℝ → Ω → ℝ := X.drift
+  have hcD_cont : ∀ᵐ ω ∂μ,
+      ContinuousOn (fun s => cD s ω) (Set.Icc 0 u) := by
+    filter_upwards [X.process_continuous] with ω hω
+    exact (hf'_cont.comp (continuous_id.prodMk hω)).continuousOn
+  have hcaD_int : ∀ᵐ ω ∂μ,
+      IntegrableOn (fun s => cD s ω * aD s ω) (Set.Icc 0 u) volume := by
+    filter_upwards [hcD_cont] with ω hc
+    simpa only [cD, aD, mul_comm] using
+      (X.drift_time_integrable ω u hu).bdd_mul
+        (hc.aestronglyMeasurable measurableSet_Icc)
+        (ae_of_all _ fun s => by
+          rw [Real.norm_eq_abs]
+          exact hMf' s (X.process s ω))
+  have h_drift := weightedRiemannError_L2_convergence cD aD
+    Mf' Mμ T u hMf'_nn hMμ_nn
+    (fun s ω => hMf' s (X.process s ω)) hMμ
+    (fun s => (contDiff_two_deriv_continuous (hf_x s)).measurable.comp
+      (h_proc_meas s))
+    (by simpa only [aD] using X.drift_jointly_measurable)
+    hcaD_int
+    (fun ω => by simpa only [aD] using X.drift_time_integrable ω u hu)
+    hcD_cont hT hu huT
+  have h_E2_sq_int : ∀ n, Integrable
+      (fun ω => (itoDriftError X f T n u ω) ^ 2) μ := by
+    intro n
+    simpa only [itoDriftError, weightedRiemannError, cappedPartitionTime, cD, aD]
+      using h_drift.2.1 n
+  have h_E2_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (itoDriftError X f T n u ω) ^ 2 ∂μ)
+      atTop (nhds 0) := by
+    simpa only [itoDriftError, weightedRiemannError, cappedPartitionTime, cD, aD]
+      using h_drift.2.2
+  -- E3 = A + B: a weighted Riemann error plus the weighted QV discrepancy.
+  let cA : ℝ → Ω → ℝ := fun s ω =>
+    (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω)
+  let aA : ℝ → Ω → ℝ := fun s ω => (X.diffusion s ω) ^ 2
+  let A : ℕ → Ω → ℝ := fun n => weightedRiemannError cA aA T n u
+  let w : (n : ℕ) → Fin (n + 1) → Ω → ℝ := fun n i ω =>
+    cA (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω
+  let B : ℕ → Ω → ℝ := fun n =>
+    weightedCappedQVDiscrepancy X T u n (w n)
+  let E3 : ℕ → Ω → ℝ := fun n => itoQVError X f T n u
+  have hcA_bdd : ∀ s ω, |cA s ω| ≤ Mf'' / 2 := by
+    intro s ω
+    simp only [cA, abs_mul, abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
+    linarith [hMf'' s (X.process s ω)]
+  have haA_bdd : ∀ s ω, |aA s ω| ≤ Mσ ^ 2 := by
+    intro s ω
+    change |(X.diffusion s ω) ^ 2| ≤ Mσ ^ 2
+    rw [abs_of_nonneg (sq_nonneg _)]
+    exact sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2
+  have hcA_cont : ∀ᵐ ω ∂μ,
+      ContinuousOn (fun s => cA s ω) (Set.Icc 0 u) := by
+    filter_upwards [X.process_continuous] with ω hω
+    exact (continuous_const.mul
+      (hf''_cont.comp (continuous_id.prodMk hω))).continuousOn
+  have hcaA_int : ∀ᵐ ω ∂μ,
+      IntegrableOn (fun s => cA s ω * aA s ω) (Set.Icc 0 u) volume := by
+    filter_upwards [hcA_cont] with ω hc
+    simpa only [cA, aA, mul_comm] using
+      (X.diffusion_sq_time_integrable ω u hu).bdd_mul
+        (hc.aestronglyMeasurable measurableSet_Icc)
+        (ae_of_all _ fun s => by
+          rw [Real.norm_eq_abs]
+          exact hcA_bdd s ω)
+  have h_A := weightedRiemannError_L2_convergence cA aA
+    (Mf'' / 2) (Mσ ^ 2) T u
+    (div_nonneg hMf''_nn (by norm_num)) (sq_nonneg Mσ)
+    hcA_bdd haA_bdd
+    (fun s => measurable_const.mul
+      ((contDiff_two_snd_deriv_continuous (hf_x s)).measurable.comp
+        (h_proc_meas s)))
+    (by simpa only [aA] using X.diffusion_jointly_measurable.pow_const 2)
+    hcaA_int
+    (fun ω => by
+      simpa only [aA] using X.diffusion_sq_time_integrable ω u hu)
+    hcA_cont hT hu huT
+  have h_A_meas : ∀ n, AEStronglyMeasurable (A n) μ := by
+    intro n
+    simpa only [A] using h_A.1 n
+  have h_A_sq_int : ∀ n, Integrable (fun ω => (A n ω) ^ 2) μ := by
+    intro n
+    simpa only [A] using h_A.2.1 n
+  have h_A_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (A n ω) ^ 2 ∂μ) atTop (nhds 0) := by
+    simpa only [A] using h_A.2.2
   set C_B := 3 / 4 * (Mf'' ^ 2 * 8 * Mσ ^ 4 * u +
     4 * Mf'' ^ 2 * Mμ ^ 2 * Mσ ^ 2 * u * T +
     Mf'' ^ 2 * Mμ ^ 4 * u ^ 2 * T) with hCB_def
-  have hCA_nn : 0 ≤ C_A := by simp only [hCA_def]; positivity
-  have hCB_nn : 0 ≤ C_B := by simp only [hCB_def]; positivity
-  -- Shared infrastructure for E3 convergence (needed by h_A_L2 and later steps)
-  have hIcc_finite : volume (Set.Icc (0 : ℝ) u) ≠ ⊤ := by
-    rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top
-  -- Integrability of the integrand s ↦ ½f''(s,X(s,ω))σ²(s,ω) on [0,u] (a.e. ω)
-  have h_gω_int : ∀ᵐ ω ∂μ, IntegrableOn (fun s =>
-      (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-      (X.diffusion s ω) ^ 2) (Set.Icc 0 u) volume := by
-    filter_upwards [X.process_continuous] with ω hω
-    have h_half_f'' : Continuous (fun s =>
-        (1:ℝ)/2 * deriv (deriv (fun x => f s x)) (X.process s ω)) :=
-      continuous_const.mul (hf''_cont.comp (continuous_id.prodMk hω))
-    exact Integrable.mono'
-      (show IntegrableOn (fun _ => 1/2 * Mf'' * Mσ ^ 2) _ _ from
-        integrableOn_const hIcc_finite)
-      (h_half_f''.aestronglyMeasurable.restrict.mul
-        (X.diffusion_sq_time_integrable ω u hu).aestronglyMeasurable)
-      (ae_of_all _ fun s => by
-        have h_abs1 : |1/2 * deriv (deriv (fun x => f s x)) (X.process s ω)| =
-            1/2 * |deriv (deriv (fun x => f s x)) (X.process s ω)| := by
-          rw [abs_mul, abs_of_nonneg (by norm_num : (0:ℝ) ≤ 1/2)]
-        have h_abs2 : |(X.diffusion s ω) ^ 2| = (X.diffusion s ω) ^ 2 :=
-          abs_of_nonneg (sq_nonneg _)
-        rw [Real.norm_eq_abs, abs_mul, h_abs1, h_abs2]
-        exact mul_le_mul
-          (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
-          (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-          (sq_nonneg _)
-          (mul_nonneg (by norm_num) hMf''_nn))
-  -- Bound: |A(n,ω)| ≤ Mf''·Mσ²·u by triangle inequality (works for ALL ω)
-  -- Uses: if g not integrable, ∫g = 0 (Mathlib convention); |Σcᵢ| ≤ ½Mf''Mσ²u always
-  have h_A_bdd : ∀ n (ω : Ω),
-      |∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)| ≤ Mf'' * Mσ ^ 2 * u := by
-    intro n ω
-    -- Triangle inequality: |a - b| ≤ ‖a‖ + ‖b‖
-    have hIcc_vol : volume (Set.Icc (0 : ℝ) u) < ⊤ := by
-      rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top
-    -- Bound 1: ‖∫g‖ ≤ ½Mf''Mσ²u (works even if not integrable)
-    have h1 : ‖∫ s in Set.Icc 0 u,
-        (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-        (X.diffusion s ω) ^ 2 ∂volume‖ ≤ 1 / 2 * Mf'' * Mσ ^ 2 * u := by
-      have h_pw : ∀ s ∈ Set.Icc (0 : ℝ) u,
-          ‖(1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2‖ ≤ 1 / 2 * Mf'' * Mσ ^ 2 := by
-        intro s _
-        rw [Real.norm_eq_abs, abs_mul, abs_mul,
-            abs_of_nonneg (sq_nonneg (X.diffusion s ω)),
-            abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
-        exact mul_le_mul (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
-          (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-          (sq_nonneg _) (mul_nonneg (by norm_num) hMf''_nn)
-      calc ‖∫ s in Set.Icc 0 u, _ ∂volume‖
-          ≤ (1 / 2 * Mf'' * Mσ ^ 2) * volume.real (Set.Icc (0 : ℝ) u) :=
-            norm_setIntegral_le_of_norm_le_const hIcc_vol h_pw
-        _ = 1 / 2 * Mf'' * Mσ ^ 2 * u := by
-            rw [Measure.real, Real.volume_Icc,
-                ENNReal.toReal_ofReal (by linarith : (0 : ℝ) ≤ u - 0), sub_zero]
-    -- Bound 2: ‖Σcᵢ‖ ≤ ½Mf''Mσ²u
-    have h2 : ‖∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x =>
-            f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (X.diffusion s ω) ^ 2 ∂volume)‖ ≤
-        1 / 2 * Mf'' * Mσ ^ 2 * u := by
-      rw [Real.norm_eq_abs]
-      calc |∑ i : Fin (n + 1), _|
-          ≤ ∑ i : Fin (n + 1), |(1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-            (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-              (X.diffusion s ω) ^ 2 ∂volume)| :=
-            Finset.abs_sum_le_sum_abs _ _
-        _ ≤ ∑ i : Fin (n + 1), (1 / 2 * Mf'' * Mσ ^ 2 *
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-              min (↑(i : ℕ) * T / ↑(n + 1)) u)) :=
-          Finset.sum_le_sum fun i _ => by
-            -- |½f''ᵢ · ∫σ²| ≤ ½Mf'' · Mσ² · Δτ
-            have hi_le : (↑(i : ℕ) : ℝ) * T / ↑(n + 1) ≤
-                (↑(i : ℕ) + 1) * T / ↑(n + 1) :=
-              div_le_div_of_nonneg_right
-                (mul_le_mul_of_nonneg_right (by linarith) hT.le) (by positivity)
-            have hτ_le : min (↑(i : ℕ) * T / ↑(n + 1)) u ≤
-                min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u :=
-              min_le_min hi_le le_rfl
-            have hτ_lo_nn : 0 ≤ min (↑(i : ℕ) * T / ↑(n + 1)) u :=
-              le_min (by positivity) hu
-            have hτ_hi_le_u : min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u ≤ u :=
-              min_le_right _ _
-            have hτ_sub : Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ⊆ Set.Icc 0 u :=
-              Set.Icc_subset_Icc hτ_lo_nn hτ_hi_le_u
-            rw [abs_mul, abs_mul, abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
-            -- |∫σ²| = ∫σ² (non-negative integrand)
-            have hσ_int_nn : 0 ≤ ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-                (X.diffusion s ω) ^ 2 ∂volume :=
-              setIntegral_nonneg measurableSet_Icc fun s _ => sq_nonneg _
-            rw [abs_of_nonneg hσ_int_nn]
-            -- ∫σ² ≤ Mσ² · Δτ
-            have hσ_int_bdd : ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-                (X.diffusion s ω) ^ 2 ∂volume ≤
-                Mσ ^ 2 * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-                  min (↑(i : ℕ) * T / ↑(n + 1)) u) := by
-              have := norm_setIntegral_le_of_norm_le_const
-                (show volume (Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) < ⊤ from by
-                  rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top)
-                (fun s _ => by
-                  rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg (X.diffusion s ω))]
-                  exact sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-              rw [Measure.real, Real.volume_Icc,
-                  ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)] at this
-              rwa [Real.norm_eq_abs, abs_of_nonneg hσ_int_nn] at this
-            -- |f''ᵢ| ≤ Mf''
-            calc 1 / 2 * |deriv (deriv (fun x =>
-                    f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-                  (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)| *
-                  (∫ s in Set.Icc _ _, (X.diffusion s ω) ^ 2 ∂volume)
-                ≤ 1 / 2 * Mf'' * (Mσ ^ 2 * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-                    min (↑(i : ℕ) * T / ↑(n + 1)) u)) := by
-                  apply mul_le_mul
-                  · exact mul_le_mul_of_nonneg_left (hMf'' _ _) (by norm_num)
-                  · exact hσ_int_bdd
-                  · exact hσ_int_nn
-                  · exact mul_nonneg (by norm_num) hMf''_nn
-              _ = 1 / 2 * Mf'' * Mσ ^ 2 * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-                  min (↑(i : ℕ) * T / ↑(n + 1)) u) := by ring
-        _ = 1 / 2 * Mf'' * Mσ ^ 2 * u := by
-            rw [← Finset.mul_sum]
-            exact congrArg (1 / 2 * Mf'' * Mσ ^ 2 * ·)
-              (sum_capped_partition_widths hT hu huT)
-    -- Combine: |a - b| ≤ ‖a‖ + ‖b‖ ≤ Mf''Mσ²u
-    calc |∫ s in Set.Icc 0 u, _ ∂volume - ∑ i : Fin (n + 1), _|
-        ≤ ‖∫ s in Set.Icc 0 u, _ ∂volume‖ + ‖∑ i : Fin (n + 1), _‖ := by
-          rw [← Real.norm_eq_abs]; exact norm_sub_le _ _
-      _ ≤ 1 / 2 * Mf'' * Mσ ^ 2 * u + 1 / 2 * Mf'' * Mσ ^ 2 * u :=
-          add_le_add h1 h2
-      _ = Mf'' * Mσ ^ 2 * u := by ring
-  -- Measurability: process at each fixed time is measurable w.r.t. ambient σ-algebra
-  have h_proc_meas : ∀ t, Measurable (X.process t) :=
-    fun t => (X.process_adapted t).mono (F.le_ambient t) le_rfl
-  -- Each Riemann sum Sₙ(ω) = Σ ½f″(τᵢ,X(τᵢ,ω))·∫σ² is StronglyMeasurable in ω
-  have h_sum_sm : ∀ n, StronglyMeasurable (fun ω =>
-      ∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x =>
-            f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (X.diffusion s ω) ^ 2 ∂volume)) := by
-    intro n; apply Measurable.stronglyMeasurable; apply Finset.measurable_sum; intro i _
-    apply Measurable.mul
-    · -- ½ * f″(τᵢ,X(τᵢ,ω)): continuous f″ composed with adapted process
-      exact measurable_const.mul
-        ((contDiff_two_snd_deriv_continuous (hf_x _)).measurable.comp (h_proc_meas _))
-    · -- ∫σ²: jointly measurable diffusion via integral_prod_left'
-      exact ((X.diffusion_jointly_measurable.pow_const 2).stronglyMeasurable.integral_prod_left'
-        (μ := volume.restrict (Set.Icc _ _))).measurable
-  -- A(n,ω) → 0 for a.e. ω (UC of f″ on compact path range)
-  have h_A_ptwise_ae : ∀ᵐ ω ∂μ, Filter.Tendsto (fun n =>
-      ∫ s in Set.Icc 0 u,
-        (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-        (X.diffusion s ω) ^ 2 ∂volume -
-      ∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x =>
-            f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (X.diffusion s ω) ^ 2 ∂volume))
-      atTop (nhds 0) := by
-    filter_upwards [X.process_continuous, h_gω_int] with ω hcont h_gω_int_ω
-    rw [Metric.tendsto_atTop]; intro ε hε
-    -- UC of X on [0,u]
-    have hXω_uc : UniformContinuousOn (fun s => X.process s ω) (Set.Icc 0 u) :=
-      isCompact_Icc.uniformContinuousOn_of_continuous
-        (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-    -- Path range bound R
-    obtain ⟨R, hR_pos, hR⟩ : ∃ R : ℝ, 0 < R ∧
-        ∀ s ∈ Set.Icc (0 : ℝ) u, |X.process s ω| ≤ R := by
-      obtain ⟨R₀, hR₀⟩ := (isCompact_Icc (a := (0:ℝ)) (b := u)).image_of_continuousOn
-        (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-        |>.isBounded.subset_closedBall 0
-      exact ⟨max R₀ 1, by positivity, fun s hs => by
-        have := hR₀ ⟨s, hs, rfl⟩
-        rw [Metric.mem_closedBall, dist_zero_right] at this
-        exact (Real.norm_eq_abs _ ▸ this).trans (le_max_left _ _)⟩
-    -- Compact K and UC of f'' on K
-    set K := Set.Icc (0 : ℝ) u ×ˢ Metric.closedBall (0 : ℝ) R
-    have hK_cpt : IsCompact K := isCompact_Icc.prod (isCompact_closedBall 0 R)
-    have hf''_uc : UniformContinuousOn
-        (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2) K :=
-      hK_cpt.uniformContinuousOn_of_continuous hf''_cont.continuousOn
-    -- Choose η from ε
-    set η := 2 * ε / (Mσ ^ 2 * u + 1) with hη_def
-    have h_denom_pos : 0 < Mσ ^ 2 * u + 1 := by positivity
-    have hη_pos : 0 < η := div_pos (mul_pos two_pos hε) h_denom_pos
-    obtain ⟨δ_f, hδ_f_pos, hδ_f⟩ :=
-      (Metric.uniformContinuousOn_iff.mp hf''_uc) η hη_pos
-    -- Get δ_X from UC of X for δ_f/2
-    obtain ⟨δ_X, hδ_X_pos, hδ_X⟩ :=
-      (Metric.uniformContinuousOn_iff.mp hXω_uc) (δ_f / 2) (by positivity)
-    -- Find N from mesh → 0: T/(N+1) < min(δ_X, δ_f/2)
-    have h_mesh_tend : Filter.Tendsto (fun n : ℕ => T / ((n : ℝ) + 1)) atTop (nhds 0) := by
-      have h1 : Filter.Tendsto (fun _ : ℕ => T) atTop (nhds T) := tendsto_const_nhds
-      have h2 := tendsto_one_div_add_atTop_nhds_zero_nat (𝕜 := ℝ)
-      have h3 := Filter.Tendsto.mul h1 h2
-      simp only [mul_zero] at h3
-      exact h3.congr fun n => by simp [mul_comm T, div_eq_mul_inv]
-    obtain ⟨N, hN⟩ := (Metric.tendsto_atTop.mp h_mesh_tend)
-      (min δ_X (δ_f / 2)) (lt_min hδ_X_pos (by positivity))
-    refine ⟨N, fun n hn => ?_⟩
-    rw [Real.dist_eq, sub_zero]
-    -- For n ≥ N, mesh = T/(n+1) < min(δ_X, δ_f/2)
-    have hmesh : T / (↑n + 1) < min δ_X (δ_f / 2) := by
-      have := hN n hn; rwa [Real.dist_eq, sub_zero,
-        abs_of_nonneg (div_nonneg hT.le (by positivity))] at this
-    -- Apply partition_error_bound with C = η/2 · Mσ²
-    have h_peb := partition_error_bound (n := n)
-      (c := fun i => (1 : ℝ) / 2 * deriv (deriv (fun x =>
-          f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (X.diffusion s ω) ^ 2 ∂volume))
-      h_gω_int_ω (by positivity : 0 ≤ η / 2 * Mσ ^ 2)
-      hT hu huT (fun i => by
-      -- Per-interval: |∫(½(f''(s)-f''ᵢ))σ²| ≤ η/2·Mσ²·Δτ
-      -- Beta-reduce (fun i => ...) i in the goal
-      simp only []
-      -- Interval setup
-      have hi_le : (↑(i : ℕ) : ℝ) * T / ↑(n + 1) ≤
-          (↑(i : ℕ) + 1) * T / ↑(n + 1) :=
-        div_le_div_of_nonneg_right
-          (mul_le_mul_of_nonneg_right (by linarith) hT.le) (by positivity)
-      have hτ_le : min (↑(i : ℕ) * T / ↑(n + 1)) u ≤
-          min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u :=
-        min_le_min hi_le le_rfl
-      have hτ_lo_nn : 0 ≤ min (↑(i : ℕ) * T / ↑(n + 1)) u :=
-        le_min (by positivity) hu
-      have hτ_hi_le_u : min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u ≤ u :=
-        min_le_right _ _
-      have hwidth : min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-          min (↑(i : ℕ) * T / ↑(n + 1)) u ≤ T / ↑(n + 1) :=
-        (min_sub_min_le_sub hi_le).trans (le_of_eq (by ring))
-      have hτ_sub : Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ⊆ Set.Icc 0 u :=
-        Set.Icc_subset_Icc hτ_lo_nn hτ_hi_le_u
-      -- Abbreviate f''ᵢ value
-      set f''_val := deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω)
-      -- Factor constant: ½f''ᵢ * ∫σ² = ∫ ½f''ᵢ * σ²
-      rw [show (1 : ℝ) / 2 * f''_val * (∫ s in Set.Icc
-          (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (X.diffusion s ω) ^ 2 ∂volume) =
-          ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          (1 : ℝ) / 2 * f''_val * (X.diffusion s ω) ^ 2 ∂volume from
-        (integral_const_mul ((1 : ℝ) / 2 * f''_val) _).symm]
-      -- Integrability on sub-interval
-      have hg_sub : IntegrableOn (fun s =>
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2)
-          (Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) volume :=
-        h_gω_int_ω.mono_set hτ_sub
-      have hh_sub : IntegrableOn (fun s =>
-          (1 : ℝ) / 2 * f''_val * (X.diffusion s ω) ^ 2)
-          (Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) volume :=
-        ((X.diffusion_sq_time_integrable ω u hu).mono_set hτ_sub).const_mul
-          ((1 : ℝ) / 2 * f''_val)
-      -- ∫g - ∫h = ∫(g-h)
-      rw [(integral_sub hg_sub hh_sub).symm]
-      -- Pointwise bound: ‖g(s) - h(s)‖ ≤ η/2 * Mσ²
-      have hpw : ∀ s ∈ Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-          (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-          ‖(1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 -
-           (1 : ℝ) / 2 * f''_val * (X.diffusion s ω) ^ 2‖ ≤
-          η / 2 * Mσ ^ 2 := by
-        intro s hs
-        rw [show (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 -
-           (1 : ℝ) / 2 * f''_val * (X.diffusion s ω) ^ 2 =
-            (1 : ℝ) / 2 *
-            (deriv (deriv (fun x => f s x)) (X.process s ω) - f''_val) *
-            (X.diffusion s ω) ^ 2 from by ring]
-        rw [Real.norm_eq_abs, abs_mul, abs_mul,
-            abs_of_nonneg (sq_nonneg (X.diffusion s ω)),
-            abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
-        have hs_mem : s ∈ Set.Icc 0 u := hτ_sub hs
-        have hτ_mem : min (↑(i : ℕ) * T / ↑(n + 1)) u ∈ Set.Icc (0 : ℝ) u :=
-          ⟨hτ_lo_nn, hτ_le.trans hτ_hi_le_u⟩
-        -- Normalize Nat.cast: ↑(n+1) = ↑n + 1 for linarith compatibility
-        have hmesh_X : T / ↑(n + 1) < δ_X := by
-          rw [show (↑(n + 1) : ℝ) = ↑n + 1 from by push_cast; ring]
-          exact (lt_min_iff.mp hmesh).1
-        have hmesh_f : T / ↑(n + 1) < δ_f / 2 := by
-          rw [show (↑(n + 1) : ℝ) = ↑n + 1 from by push_cast; ring]
-          exact (lt_min_iff.mp hmesh).2
-        -- Time distance: |s - τᵢ| < δ_f/2
-        have hdist_time : dist s (min (↑(i : ℕ) * T / ↑(n + 1)) u) <
-            δ_f / 2 := by
-          rw [Real.dist_eq, abs_of_nonneg (by linarith [hs.1])]
-          linarith [hs.2, hwidth, hmesh_f]
-        -- Space distance: |X(s) - X(τᵢ)| < δ_f/2
-        have hdist_X : dist (X.process s ω)
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) < δ_f / 2 := by
-          apply hδ_X s hs_mem _ hτ_mem
-          rw [Real.dist_eq, abs_of_nonneg (by linarith [hs.1])]
-          linarith [hs.2, hwidth, hmesh_X]
-        -- K membership
-        have h1 : (s, X.process s ω) ∈ K :=
-          ⟨hs_mem, Metric.mem_closedBall.mpr (by
-            rw [dist_zero_right, Real.norm_eq_abs]; exact hR s hs_mem)⟩
-        have h2 : (min (↑(i : ℕ) * T / ↑(n + 1)) u,
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ∈ K :=
-          ⟨hτ_mem, Metric.mem_closedBall.mpr (by
-            rw [dist_zero_right, Real.norm_eq_abs]; exact hR _ hτ_mem)⟩
-        -- Product distance < δ_f
-        have hdist_prod : dist (s, X.process s ω)
-            (min (↑(i : ℕ) * T / ↑(n + 1)) u,
-             X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) < δ_f := by
-          simp only [Prod.dist_eq]
-          exact max_lt (by linarith [hdist_time]) (by linarith [hdist_X])
-        -- UC of f'' gives |f''(s,X(s)) - f''ᵢ| < η
-        have huc := hδ_f _ h1 _ h2 hdist_prod
-        rw [Real.dist_eq] at huc
-        -- Final: ½ * |f''-f''ᵢ| * σ² ≤ ½ * η * Mσ² = η/2 * Mσ²
-        calc 1 / 2 * |deriv (deriv (fun x => f s x)) (X.process s ω) - f''_val| *
-            (X.diffusion s ω) ^ 2
-            ≤ 1 / 2 * η * Mσ ^ 2 := by
-              apply mul_le_mul
-              · exact mul_le_mul_of_nonneg_left (le_of_lt huc) (by norm_num)
-              · exact sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2
-              · exact sq_nonneg _
-              · exact mul_nonneg (by norm_num) hη_pos.le
-          _ = η / 2 * Mσ ^ 2 := by ring
-      -- |∫(g-h)| ≤ (η/2·Mσ²) · Δτ
-      calc |∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            ((1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-              (X.diffusion s ω) ^ 2 -
-             (1 : ℝ) / 2 * f''_val * (X.diffusion s ω) ^ 2) ∂volume|
-          ≤ (η / 2 * Mσ ^ 2) * volume.real (Set.Icc
-              (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u)) := by
-            rw [← Real.norm_eq_abs]
-            exact norm_setIntegral_le_of_norm_le_const
-              (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top) hpw
-        _ = (η / 2 * Mσ ^ 2) * (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u -
-            min (↑(i : ℕ) * T / ↑(n + 1)) u) := by
-            rw [Measure.real, Real.volume_Icc,
-                ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)])
-    calc |_| ≤ η / 2 * Mσ ^ 2 * u := h_peb
-      _ < ε := by
-          have h1 : η / 2 * Mσ ^ 2 * u < η / 2 * (Mσ ^ 2 * u + 1) := by nlinarith [hη_pos]
-          have h2 : η / 2 * (Mσ ^ 2 * u + 1) = ε := by
-            rw [hη_def]; field_simp
-          linarith
-  -- Integral ω ↦ ∫½f″σ² is AEStronglyMeasurable (a.e. limit of SM Riemann sums)
-  have h_int_aesm : AEStronglyMeasurable (fun ω => ∫ s in Set.Icc 0 u,
-      (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-      (X.diffusion s ω) ^ 2 ∂volume) μ :=
-    aestronglyMeasurable_of_tendsto_ae (u := atTop)
-      (f := fun n ω => ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume))
-      (fun n => (h_sum_sm n).aestronglyMeasurable)
-      (by -- S_n → integral a.e. (since A = integral - S_n → 0 a.e.)
-        filter_upwards [h_A_ptwise_ae] with ω hω
-        have := (tendsto_const_nhds (x := ∫ s in Set.Icc 0 u,
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 ∂volume)).sub hω
-        simp only [sub_zero] at this
-        exact this.congr fun n => by ring)
-  -- A(n)² is Integrable for all n (bounded + AEStronglyMeasurable)
-  have h_A_sq_int : ∀ n, Integrable (fun ω =>
-      (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)) ^ 2) μ := fun n =>
-    (integrable_const ((Mf'' * Mσ ^ 2 * u) ^ 2)).mono'
-      ((h_int_aesm.sub (h_sum_sm n).aestronglyMeasurable).pow 2)
-      (ae_of_all _ fun ω => by
-        rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
-        have h := h_A_bdd n ω
-        exact sq_le_sq' (neg_le_of_abs_le h) (abs_le.mp h).2)
-  -- Step 1: Riemann error A → 0 in L² (by DCT with constant dominator)
-  have h_A_L2 : Filter.Tendsto (fun n =>
-      ∫ ω, (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)) ^ 2 ∂μ)
-      atTop (nhds 0) := by
-    -- Fatou squeeze with constant dominator (Mf''·Mσ²·u)²
-    -- |A(n,ω)| ≤ Mf''·Mσ²·u and A(n,ω) → 0 a.e. by UC of f'' on compact path range
-    -- Apply fatou_squeeze_tendsto_zero
-    refine fatou_squeeze_tendsto_zero
-      (g := fun _ _ => (Mf'' * Mσ ^ 2 * u) ^ 2)
-      (G := fun _ => (Mf'' * Mσ ^ 2 * u) ^ 2)
-      (fun n ω => sq_nonneg _) (fun n ω => ?_) ?_
-      (ae_of_all _ fun _ => tendsto_const_nhds) (fun n => h_A_sq_int n)
-      (fun _ => integrable_const _) (integrable_const _) tendsto_const_nhds
-    · -- A²(n,ω) ≤ (Mf''Mσ²u)²
-      have h := h_A_bdd n ω
-      exact sq_le_sq' (neg_le_of_abs_le h) (abs_le.mp h).2
-    · -- A² → 0 a.e. (from h_A_ptwise_ae)
-      filter_upwards [h_A_ptwise_ae] with ω hω
-      have := hω.pow 2; simpa [zero_pow] using this
-  -- Step 2: QV discrepancy B satisfies E[B²] ≤ C_B · T / (n+1)
-  have h_B_bound : ∀ n : ℕ,
-      ∫ ω, (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) ^ 2 ∂μ ≤
-      C_B * T / ↑(n + 1) := by
-    -- Apply weighted_capped_qv_L2_bound with weight = ½f''(τᵢ, X(τᵢ,ω)), C_w = Mf''/2
+  have h_w_meas : ∀ n i, Measurable (w n i) := by
+    intro n i
+    exact measurable_const.mul
+      ((contDiff_two_snd_deriv_continuous (hf_x _)).measurable.comp
+        (h_proc_meas _))
+  have h_B_meas : ∀ n, AEStronglyMeasurable (B n) μ := by
     intro n
-    have h := weighted_capped_qv_L2_bound X hMμ hMσ T u hT hu huT n
-      (fun i ω => (1 : ℝ) / 2 * deriv (deriv (fun x =>
-          f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-        (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω))
+    simpa only [B] using
+      (weightedCappedQVDiscrepancy_measurable X T u n (w n)
+        (h_w_meas n)).aestronglyMeasurable
+  have h_B_estimate : ∀ n,
+      Integrable (fun ω => (B n ω) ^ 2) μ ∧
+      ∫ ω, (B n ω) ^ 2 ∂μ ≤ C_B * T / ↑(n + 1) := by
+    intro n
+    have h := weighted_capped_qv_L2_estimate X hMμ hMσ T u hT hu huT n
+      (w n)
       (C_w := Mf'' / 2) (div_nonneg hMf''_nn (by norm_num))
       (fun i ω => by
+        simp only [w, cA]
         rw [abs_mul, abs_of_nonneg (show (0:ℝ) ≤ 1/2 from by norm_num)]
         calc 1 / 2 * |deriv (deriv (fun x => f _ x)) (X.process _ ω)|
             ≤ 1 / 2 * Mf'' :=
@@ -2149,2013 +1613,185 @@ theorem si_increment_L2_convergence {F : Filtration Ω ℝ}
       (fun i => measurable_const.mul
         ((contDiff_two_snd_deriv_continuous (hf_x _)).measurable.comp
           (X.process_adapted _)))
-    -- Algebraic identity: 3·((Mf''/2)²·8Mσ⁴u + ...) = C_B
     have h_eq : 3 * ((Mf'' / 2) ^ 2 * 8 * Mσ ^ 4 * u +
         4 * (Mf'' / 2) ^ 2 * Mμ ^ 2 * Mσ ^ 2 * u * T +
         (Mf'' / 2) ^ 2 * Mμ ^ 4 * u ^ 2 * T) * T / ↑(n + 1) =
         C_B * T / ↑(n + 1) := by rw [hCB_def]; ring
-    linarith
-  -- Step 3: B L² convergence from quantitative bound
-  have h_B_L2 : Filter.Tendsto (fun n =>
-      ∫ ω, (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) ^ 2 ∂μ)
-      atTop (nhds 0) := by
+    exact ⟨by simpa only [B] using h.1, by simpa only [B, h_eq] using h.2⟩
+  have h_B_sq_int : ∀ n, Integrable (fun ω => (B n ω) ^ 2) μ :=
+    fun n => (h_B_estimate n).1
+  have h_B_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (B n ω) ^ 2 ∂μ) atTop (nhds 0) := by
     apply squeeze_zero
     · intro n; exact integral_nonneg fun ω => sq_nonneg _
-    · exact h_B_bound
+    · exact fun n => (h_B_estimate n).2
     · rw [show (0 : ℝ) = C_B * T * 0 from by ring]
       exact (tendsto_const_nhds (x := C_B * T)).mul
         (tendsto_one_div_add_atTop_nhds_zero_nat.congr fun n => by
           rw [Nat.cast_succ]; ring)
-  -- Measurability of sum with ΔX² (process increments, not QV)
-  have h_sum_ΔX_sm : ∀ n, StronglyMeasurable (fun ω =>
-      ∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x =>
-            f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) := by
-    intro n; apply Measurable.stronglyMeasurable; apply Finset.measurable_sum; intro i _
-    apply Measurable.mul
-    · exact measurable_const.mul
-        ((contDiff_two_snd_deriv_continuous (hf_x _)).measurable.comp (h_proc_meas _))
-    · exact ((h_proc_meas _).sub (h_proc_meas _)).pow_const 2
-  -- E3 is AEStronglyMeasurable (integral - sum with ΔX²)
-  have h_E3_aesm : ∀ n, AEStronglyMeasurable (fun ω =>
-      ∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) μ :=
-    fun n => h_int_aesm.sub (h_sum_ΔX_sm n).aestronglyMeasurable
-  -- E3² is integrable (from L4 stochastic integral bounds + bounded drift)
-  -- |E3| ≤ ½Mf''Mσ²u + ½Mf''·Σ ΔXᵢ², and Σ ΔXᵢ² ≤ 2Σ ΔSIᵢ² + C a.e.
-  -- (Σ ΔSIᵢ²)² ≤ (n+1)·Σ ΔSIᵢ⁴ (Cauchy-Schwarz), each ΔSIᵢ⁴ integrable
-  have h_E3_sq_int : ∀ n, Integrable (fun ω =>
-      (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) ^ 2) μ := by
+  have h_E3_eq : ∀ n, E3 n = A n + B n := by
     intro n
-    -- Time points
-    set τ := fun (i : Fin (n + 1)) => min (↑(i : ℕ) * T / ↑(n + 1)) u
-    set τ' := fun (i : Fin (n + 1)) => min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u
-    have hτ_nn : ∀ i, 0 ≤ τ i := fun i => le_min
-      (div_nonneg (mul_nonneg (Nat.cast_nonneg _) hT.le) (Nat.cast_nonneg _)) hu
-    have hτ'_nn : ∀ i, 0 ≤ τ' i := fun i => le_min
-      (div_nonneg (mul_nonneg (by positivity) hT.le) (Nat.cast_nonneg _)) hu
-    have hττ' : ∀ i, τ i ≤ τ' i := fun i => min_le_min_right u
-      (div_le_div_of_nonneg_right
-        (mul_le_mul_of_nonneg_right (by linarith) hT.le)
-        (Nat.cast_nonneg _))
-    have hτ_le_T : ∀ i, τ i ≤ T := fun i => le_trans (min_le_right _ _) huT
-    have hτ'_le_T : ∀ i, τ' i ≤ T := fun i => le_trans (min_le_right _ _) huT
-    -- L4 integrability of stochastic integral increments
-    have h_SI4 : ∀ i : Fin (n + 1),
-        Integrable (fun ω =>
-          (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4) μ :=
-      fun i => stoch_integral_increment_L4_integrable_proof X hMσ
-        (τ i) (τ' i) (hτ_nn i) (hττ' i)
-    -- Dominator: const + const · Σ ΔSI⁴
-    set K := 2 * (1 / 2 * Mf'' * Mσ ^ 2 * u) ^ 2 +
-      Mf'' ^ 2 * (2 * (↑(n + 1) : ℝ) * (2 * Mμ * T) ^ 2) ^ 2
-    have h_dom_int : Integrable (fun ω =>
-        K + 4 * Mf'' ^ 2 * (↑(n + 1) : ℝ) *
-          ∑ i : Fin (n + 1),
-            (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4) μ :=
-      (integrable_const K).add ((integrable_finset_sum _ fun i _ => h_SI4 i).const_mul _)
-    -- integral_form: for a.e. ω, ΔX = ΔSI + ΔDI for all intervals
-    have h_if_ae : ∀ᵐ ω ∂μ, ∀ i : Fin (n + 1),
-        X.process (τ' i) ω - X.process (τ i) ω =
-        (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) +
-        ((∫ r in Set.Icc 0 (τ' i), X.drift r ω ∂volume) -
-         (∫ r in Set.Icc 0 (τ i), X.drift r ω ∂volume)) := by
-      rw [ae_all_iff]; intro i
-      filter_upwards [X.integral_form (τ' i) (hτ'_nn i),
-                       X.integral_form (τ i) (hτ_nn i)] with ω h2 h1
-      linarith
-    -- Apply Integrable.mono'
-    exact h_dom_int.mono' ((h_E3_aesm n).pow 2) (by
-      filter_upwards [h_if_ae, h_gω_int] with ω hif hgω
-      rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
-      -- |E3(ω)| ≤ ½Mf''·Mσ²·u + ½Mf''·Σ ΔXᵢ²
-      have hIcc_vol : volume (Set.Icc (0 : ℝ) u) < ⊤ := by
-        rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top
-      have h_int_bdd : ‖∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume‖ ≤ 1 / 2 * Mf'' * Mσ ^ 2 * u := by
-        calc _ ≤ (1 / 2 * Mf'' * Mσ ^ 2) * volume.real (Set.Icc (0 : ℝ) u) :=
-              norm_setIntegral_le_of_norm_le_const hIcc_vol (fun s _ => by
-                rw [Real.norm_eq_abs, abs_mul, abs_mul,
-                    abs_of_nonneg (sq_nonneg (X.diffusion s ω)),
-                    abs_of_nonneg (by norm_num : (0:ℝ) ≤ 1/2)]
-                exact mul_le_mul (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
-                  (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-                  (sq_nonneg _) (mul_nonneg (by norm_num) hMf''_nn))
-          _ = 1 / 2 * Mf'' * Mσ ^ 2 * u := by
-              rw [Measure.real, Real.volume_Icc,
-                  ENNReal.toReal_ofReal (by linarith : (0:ℝ) ≤ u - 0), sub_zero]
-      -- For a.e. ω: each ΔXᵢ² ≤ 2·ΔSIᵢ² + 2·(2MμT)² (from integral_form + drift bound)
-      have h_DX_bdd : ∀ i : Fin (n + 1),
-          (X.process (τ' i) ω - X.process (τ i) ω) ^ 2 ≤
-          2 * (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2 +
-          2 * (2 * Mμ * T) ^ 2 := by
-        intro i
-        have h_decomp := hif i
-        -- Drift integral difference bounded
-        have hDI_each : ∀ (t' : ℝ), 0 ≤ t' → t' ≤ T →
-            ‖∫ r in Set.Icc 0 t', X.drift r ω ∂volume‖ ≤ Mμ * T := by
-          intro t' ht'_nn ht'_le
-          calc _ ≤ Mμ * volume.real (Set.Icc 0 t') :=
-                norm_setIntegral_le_of_norm_le_const (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top)
-                  (fun s _ => by exact_mod_cast hMμ s ω)
-            _ ≤ Mμ * T := by
-                rw [Measure.real, Real.volume_Icc,
-                    ENNReal.toReal_ofReal (by linarith), sub_zero]
-                exact mul_le_mul_of_nonneg_left ht'_le hMμ_nn
-        have hDI : ‖(∫ r in Set.Icc 0 (τ' i), X.drift r ω ∂volume) -
-            (∫ r in Set.Icc 0 (τ i), X.drift r ω ∂volume)‖ ≤ 2 * Mμ * T := by
-          calc _ ≤ ‖∫ r in Set.Icc 0 (τ' i), X.drift r ω ∂volume‖ +
-                    ‖∫ r in Set.Icc 0 (τ i), X.drift r ω ∂volume‖ := norm_sub_le _ _
-            _ ≤ Mμ * T + Mμ * T :=
-                add_le_add (hDI_each _ (hτ'_nn i) (hτ'_le_T i))
-                  (hDI_each _ (hτ_nn i) (hτ_le_T i))
-            _ = 2 * Mμ * T := by ring
-        -- (a + b)² ≤ 2a² + 2b²
-        rw [h_decomp]
-        have hDI_abs := (Real.norm_eq_abs _).symm ▸ hDI
-        have hDI_sq := sq_le_sq' (abs_le.mp hDI_abs).1 (abs_le.mp hDI_abs).2
-        nlinarith [sq_nonneg ((X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) -
-            ((∫ r in Set.Icc 0 (τ' i), X.drift r ω ∂volume) -
-             (∫ r in Set.Icc 0 (τ i), X.drift r ω ∂volume)))]
-      -- Bound: Σ ΔXᵢ² ≤ 2·Σ ΔSIᵢ² + C
-      have h_sum_bdd : ∑ i : Fin (n + 1),
-          (X.process (τ' i) ω - X.process (τ i) ω) ^ 2 ≤
-          2 * ∑ i : Fin (n + 1),
-            (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2 +
-          2 * (↑(n + 1) : ℝ) * (2 * Mμ * T) ^ 2 := by
-        calc ∑ i : Fin (n + 1), (X.process (τ' i) ω - X.process (τ i) ω) ^ 2
-            ≤ ∑ i : Fin (n + 1),
-              (2 * (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2 +
-               2 * (2 * Mμ * T) ^ 2) :=
-              Finset.sum_le_sum fun i _ => h_DX_bdd i
-          _ = 2 * ∑ i : Fin (n + 1),
-                (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2 +
-              2 * (↑(n + 1) : ℝ) * (2 * Mμ * T) ^ 2 := by
-              rw [Finset.sum_add_distrib, Finset.mul_sum, Finset.sum_const,
-                  Finset.card_univ, Fintype.card_fin, nsmul_eq_mul]; ring
-      -- Cauchy-Schwarz for ΔSI sum: (Σ ΔSIᵢ²)² ≤ (n+1)·Σ ΔSIᵢ⁴
-      have h_CS : (∑ i : Fin (n + 1),
-          (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2) ^ 2 ≤
-          ↑(n + 1) * ∑ i : Fin (n + 1),
-            (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4 := by
-        have h := @sq_sum_le_card_mul_sum_sq (Fin (n + 1)) ℝ _ _ _ _
-          (s := Finset.univ)
-          (f := fun i => (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2)
-        simp only [Finset.card_univ, Fintype.card_fin] at h
-        calc _ ≤ ↑(n + 1) * ∑ i : Fin (n + 1),
-              ((X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2) ^ 2 := h
-          _ = _ := by congr 1; apply Finset.sum_congr rfl; intro i _; ring
-      -- Abbreviations for clean nlinarith
-      set S_SI := ∑ i : Fin (n + 1),
-          (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 2
-      set S_X := ∑ i : Fin (n + 1),
-          (X.process (τ' i) ω - X.process (τ i) ω) ^ 2
-      set C' := 2 * (↑(n + 1) : ℝ) * (2 * Mμ * T) ^ 2
-      have hC'_nn : 0 ≤ C' := by positivity
-      have h_SX_bdd : S_X ≤ 2 * S_SI + C' := h_sum_bdd
-      have h_sum_nn : 0 ≤ S_X := Finset.sum_nonneg fun i _ => sq_nonneg _
-      -- S_X² ≤ 8(n+1)·Σ ΔSI⁴ + 2C'²
-      have h_SX_sq : S_X ^ 2 ≤ 8 * (↑(n + 1) : ℝ) *
-          ∑ i : Fin (n + 1),
-            (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4 +
-          2 * C' ^ 2 := by
-        calc S_X ^ 2 ≤ (2 * S_SI + C') ^ 2 :=
-              pow_le_pow_left₀ h_sum_nn h_SX_bdd 2
-          _ ≤ 8 * S_SI ^ 2 + 2 * C' ^ 2 := by nlinarith [sq_nonneg (2 * S_SI - C')]
-          _ ≤ 8 * (↑(n + 1) : ℝ) *
-                ∑ i : Fin (n + 1),
-                  (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4 +
-              2 * C' ^ 2 := by nlinarith [h_CS]
-      -- |Σ wᵢ·ΔXᵢ²| ≤ ½Mf''·S_X
-      have h_sum_abs : |∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (τ' i) ω - X.process (τ i) ω) ^ 2| ≤
-          1 / 2 * Mf'' * S_X := by
-        calc _ ≤ ∑ i : Fin (n + 1), |1 / 2 *
-            deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-            (X.process (τ' i) ω - X.process (τ i) ω) ^ 2| :=
-            Finset.abs_sum_le_sum_abs _ _
-          _ ≤ ∑ i : Fin (n + 1), 1 / 2 * Mf'' *
-              (X.process (τ' i) ω - X.process (τ i) ω) ^ 2 := by
-              apply Finset.sum_le_sum; intro i _
-              have h_sq_nn : (0 : ℝ) ≤
-                  (X.process (τ' i) ω - X.process (τ i) ω) ^ 2 := sq_nonneg _
-              rw [abs_mul, abs_of_nonneg h_sq_nn, abs_mul,
-                  abs_of_nonneg (by positivity : (0:ℝ) ≤ 1/2)]
-              exact mul_le_mul_of_nonneg_right
-                (mul_le_mul_of_nonneg_left (hMf'' _ _) (by positivity)) (sq_nonneg _)
-          _ = 1 / 2 * Mf'' * S_X := by rw [Finset.mul_sum]
-      -- Final bound: E3² ≤ K + 4·Mf''²·(n+1)·Σ ΔSI⁴
-      have h_int_abs := (Real.norm_eq_abs _).symm ▸ h_int_bdd
-      -- Convert absolute value bounds to squared bounds
-      have h_int_sq := sq_le_sq' (abs_le.mp h_int_abs).1 (abs_le.mp h_int_abs).2
-      have h_sum_sq := sq_le_sq' (abs_le.mp h_sum_abs).1 (abs_le.mp h_sum_abs).2
-      -- Step 1: (a-b)² ≤ 2a² + 2b²
-      set DI := ∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume
-      set SUM := ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (τ' i) ω - X.process (τ i) ω) ^ 2
-      have h_ab : (DI - SUM) ^ 2 ≤ 2 * DI ^ 2 + 2 * SUM ^ 2 := by
-        nlinarith [sq_nonneg (DI + SUM)]
-      -- Step 2: bound each squared term
-      have h_DI_bdd : 2 * DI ^ 2 ≤ 2 * (1 / 2 * Mf'' * Mσ ^ 2 * u) ^ 2 := by
-        linarith [h_int_sq]
-      have h_SUM_bdd : 2 * SUM ^ 2 ≤ Mf'' ^ 2 / 2 * S_X ^ 2 := by
-        have : (1 / 2 * Mf'' * S_X) ^ 2 = Mf'' ^ 2 / 4 * S_X ^ 2 := by ring
-        nlinarith [h_sum_sq]
-      -- Step 3: bound S_X² using h_SX_sq
-      have h_SX_final : Mf'' ^ 2 / 2 * S_X ^ 2 ≤
-          4 * Mf'' ^ 2 * (↑(n + 1) : ℝ) *
-            ∑ i : Fin (n + 1),
-              (X.stoch_integral (τ' i) ω - X.stoch_integral (τ i) ω) ^ 4 +
-          Mf'' ^ 2 * C' ^ 2 := by
-        nlinarith [h_SX_sq, sq_nonneg Mf'']
-      -- Combine: E3² ≤ 2C₁² + Mf''²C'² + 4Mf''²(n+1)Σ ΔSI⁴ = K + 4Mf''²(n+1)Σ ΔSI⁴
-      have hK_eq : 2 * (1 / 2 * Mf'' * Mσ ^ 2 * u) ^ 2 + Mf'' ^ 2 * C' ^ 2 = K := by
-        simp only [C', K]
-      linarith [h_ab, h_DI_bdd, h_SUM_bdd, h_SX_final, hK_eq])
-  -- B² integrable: B = E3 - A, so B² ≤ 2E3² + 2A²
-  have h_B_sq_int : ∀ n, Integrable (fun ω =>
-      (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) ^ 2) μ := by
+    funext ω
+    simp only [E3, A, B, w, itoQVError, weightedRiemannError,
+      weightedCappedQVDiscrepancy, cappedPartitionTime, cA, aA, Pi.add_apply]
+    simp_rw [mul_sub]
+    rw [Finset.sum_sub_distrib]
+    ring
+  have h_E3 := add_L2_convergence E3 A B h_E3_eq h_A_meas h_B_meas
+    h_A_sq_int h_B_sq_int h_A_L2 h_B_L2
+  have h_E3_sq_int : ∀ n, Integrable
+      (fun ω => (itoQVError X f T n u ω) ^ 2) μ := by
     intro n
-    -- B(ω) = E3(ω) - A(ω) pointwise, where E3 uses ΔX² and A uses QV
-    have h_dom := ((h_E3_sq_int n).const_mul 2).add ((h_A_sq_int n).const_mul 2)
-    refine h_dom.mono' ?_ ?_
-    · -- B = (Σ wᵢ·QVᵢ) - (Σ wᵢ·ΔXᵢ²), use h_sum_sm and h_sum_ΔX_sm
-      apply AEStronglyMeasurable.pow
-      have h_eq : (fun ω => ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) =
-        (fun ω => (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)) -
-        (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) := by
-        ext ω; simp_rw [mul_sub, Finset.sum_sub_distrib]
-      rw [h_eq]
-      exact ((h_sum_sm n).sub (h_sum_ΔX_sm n)).aestronglyMeasurable
-    · refine ae_of_all _ fun ω => ?_
-      rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
-      -- B = E3 - A: (Σ w·(QV-ΔX²)) = (integral - Σ w·ΔX²) - (integral - Σ w·QV)
-      have hBA : ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) =
-        (∫ s in Set.Icc 0 u, 1 / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-         ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) -
-        (∫ s in Set.Icc 0 u, 1 / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-         ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)) := by
-        simp_rw [mul_sub]; rw [Finset.sum_sub_distrib]; ring
-      rw [hBA]; simp only [Pi.add_apply]
-      nlinarith [sq_nonneg (∫ s in Set.Icc 0 u,
-          1 / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2 +
-        (∫ s in Set.Icc 0 u,
-          1 / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1), 1 / 2 *
-          deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)))]
-  -- Step 4: E[E3²] ≤ 2E[A²] + 2E[B²] from E3 = A + B, (a+b)² ≤ 2a²+2b²
-  have h_le : ∀ n : ℕ, ∫ ω, (∫ s in Set.Icc 0 u,
-        (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-        (X.diffusion s ω) ^ 2 ∂volume -
-      ∑ i : Fin (n + 1),
-        (1 : ℝ) / 2 * deriv (deriv (fun x =>
-            f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-          (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) ^ 2 ∂μ ≤
-    2 * ∫ ω, (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume)) ^ 2 ∂μ +
-    2 * ∫ ω, (∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-            (X.diffusion s ω) ^ 2 ∂volume) -
-           (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-            X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) ^ 2 ∂μ := by
+    simpa only [E3] using h_E3.1 n
+  have h_E3_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (itoQVError X f T n u ω) ^ 2 ∂μ)
+      atTop (nhds 0) := by
+    simpa only [E3] using h_E3.2
+  have h_E4_L2 : Filter.Tendsto
+      (fun n => ∫ ω, (itoTaylorError X f T n u ω) ^ 2 ∂μ)
+      atTop (nhds 0) := by
+    simpa only [itoTaylorError, uniformTaylorRemainderSum,
+      uniformTaylorRemainderTerm, u,
+      cappedPartitionTime_terminal_left T hT.le,
+      cappedPartitionTime_terminal_right T hT.le,
+      Nat.cast_add, Nat.cast_one] using
+      (taylor_remainder_L2_convergence X f hf_x hMμ hMσ hMf''
+        hf''_cont T hT)
+  have h_E4_sq_int : ∀ n, Integrable
+      (fun ω => (itoTaylorError X f T n u ω) ^ 2) μ := by
     intro n
-    apply integral_sq_le_of_eq_add
-    · -- E3(ω) = A(ω) + B(ω) by adding/subtracting Σ wᵢ · QVᵢ
-      intro ω
-      -- mul_sub rewrites w*(QV-ΔX²) → w*QV - w*ΔX², then sum_sub_distrib
-      simp_rw [mul_sub]; rw [Finset.sum_sub_distrib]; linarith
-    · -- A² integrable: |A| ≤ Mf''·Mσ²·u (bounded), hence A² bounded on prob space
-      exact h_A_sq_int n
-    · -- B² integrable: B is finite sum of L² terms
-      exact h_B_sq_int n
-  -- Step 5: Combine
+    have herr := si_increment_diff_sq_integrable X f hf_x ⟨Mf', hMf'⟩
+      T hT.le n u hu hrem_int_u hrem_sq_int_u
+    have hdom : Integrable (fun ω => 4 *
+        ((itoTimeError X f T n u ω) ^ 2 +
+          (itoDriftError X f T n u ω) ^ 2 +
+          (itoQVError X f T n u ω) ^ 2 +
+          (siIncrementApprox X f T n u ω -
+            itoRemainderModel X f u ω) ^ 2)) μ :=
+      ((((h_E1_sq_int n).add (h_E2_sq_int n)).add
+        (h_E3_sq_int n)).add herr).const_mul 4
+    exact hdom.mono' ((itoTaylorError_aesm X f hf_x T n u).pow 2)
+      ((ito_error_identity X f hf_x T hT n u hu huT herror_int).mono
+        fun ω hid => by
+          rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
+          have hrearr : itoTaylorError X f T n u ω =
+              itoTimeError X f T n u ω + itoDriftError X f T n u ω +
+                itoQVError X f T n u ω -
+                (siIncrementApprox X f T n u ω -
+                  itoRemainderModel X f u ω) := by
+            linarith
+          rw [hrearr]
+          exact four_sq_sub_bound _ _ _ _)
+  have h_le : ∀ n,
+      ∫ ω, (siIncrementApprox X f T n u ω -
+        itoRemainderModel X f u ω) ^ 2 ∂μ ≤
+      4 * ((∫ ω, (itoTimeError X f T n u ω) ^ 2 ∂μ) +
+        (∫ ω, (itoDriftError X f T n u ω) ^ 2 ∂μ) +
+        (∫ ω, (itoQVError X f T n u ω) ^ 2 ∂μ) +
+        ∫ ω, (itoTaylorError X f T n u ω) ^ 2 ∂μ) := by
+    intro n
+    have herr := si_increment_diff_sq_integrable X f hf_x ⟨Mf', hMf'⟩
+      T hT.le n u hu hrem_int_u hrem_sq_int_u
+    have hsum : Integrable (fun ω => 4 *
+        ((itoTimeError X f T n u ω) ^ 2 +
+          (itoDriftError X f T n u ω) ^ 2 +
+          (itoQVError X f T n u ω) ^ 2 +
+          (itoTaylorError X f T n u ω) ^ 2)) μ :=
+      ((((h_E1_sq_int n).add (h_E2_sq_int n)).add
+        (h_E3_sq_int n)).add (h_E4_sq_int n)).const_mul 4
+    calc
+      ∫ ω, (siIncrementApprox X f T n u ω -
+          itoRemainderModel X f u ω) ^ 2 ∂μ
+          ≤ ∫ ω, 4 * ((itoTimeError X f T n u ω) ^ 2 +
+              (itoDriftError X f T n u ω) ^ 2 +
+              (itoQVError X f T n u ω) ^ 2 +
+              (itoTaylorError X f T n u ω) ^ 2) ∂μ :=
+            integral_mono_ae herr hsum
+              (ito_error_decomposition X f hf_x T hT n u hu huT herror_int)
+      _ = 4 * ((∫ ω, (itoTimeError X f T n u ω) ^ 2 ∂μ) +
+          (∫ ω, (itoDriftError X f T n u ω) ^ 2 ∂μ) +
+          (∫ ω, (itoQVError X f T n u ω) ^ 2 ∂μ) +
+          ∫ ω, (itoTaylorError X f T n u ω) ^ 2 ∂μ) := by
+            let e1 : Ω → ℝ := fun ω => (itoTimeError X f T n u ω) ^ 2
+            let e2 : Ω → ℝ := fun ω => (itoDriftError X f T n u ω) ^ 2
+            let e3 : Ω → ℝ := fun ω => (itoQVError X f T n u ω) ^ 2
+            let e4 : Ω → ℝ := fun ω => (itoTaylorError X f T n u ω) ^ 2
+            have h12 : ∫ ω, e1 ω + e2 ω ∂μ =
+                (∫ ω, e1 ω ∂μ) + ∫ ω, e2 ω ∂μ := by
+              simpa only [Pi.add_apply] using
+                integral_add (h_E1_sq_int n) (h_E2_sq_int n)
+            have h123 : ∫ ω, (e1 ω + e2 ω) + e3 ω ∂μ =
+                ((∫ ω, e1 ω ∂μ) + ∫ ω, e2 ω ∂μ) +
+                  ∫ ω, e3 ω ∂μ := by
+              calc
+                _ = (∫ ω, e1 ω + e2 ω ∂μ) + ∫ ω, e3 ω ∂μ := by
+                  simpa only [Pi.add_apply] using
+                    integral_add ((h_E1_sq_int n).add (h_E2_sq_int n))
+                      (h_E3_sq_int n)
+                _ = _ := by rw [h12]
+            have h1234 : ∫ ω, ((e1 ω + e2 ω) + e3 ω) + e4 ω ∂μ =
+                (((∫ ω, e1 ω ∂μ) + ∫ ω, e2 ω ∂μ) +
+                  ∫ ω, e3 ω ∂μ) + ∫ ω, e4 ω ∂μ := by
+              calc
+                _ = (∫ ω, (e1 ω + e2 ω) + e3 ω ∂μ) +
+                    ∫ ω, e4 ω ∂μ := by
+                  simpa only [Pi.add_apply] using
+                    integral_add (((h_E1_sq_int n).add (h_E2_sq_int n)).add
+                      (h_E3_sq_int n)) (h_E4_sq_int n)
+                _ = _ := by rw [h123]
+            rw [integral_const_mul]
+            exact congrArg (4 * ·) (by simpa only [e1, e2, e3, e4] using h1234)
   have h_upper : Filter.Tendsto (fun n =>
-      2 * ∫ ω, (∫ s in Set.Icc 0 u,
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 ∂volume -
-          ∑ i : Fin (n + 1),
-            (1 : ℝ) / 2 * deriv (deriv (fun x =>
-                f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-            (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-              (X.diffusion s ω) ^ 2 ∂volume)) ^ 2 ∂μ +
-      2 * ∫ ω, (∑ i : Fin (n + 1),
-            (1 : ℝ) / 2 * deriv (deriv (fun x =>
-                f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-            ((∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u),
-              (X.diffusion s ω) ^ 2 ∂volume) -
-             (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-              X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2)) ^ 2 ∂μ)
+      4 * ((∫ ω, (itoTimeError X f T n u ω) ^ 2 ∂μ) +
+        (∫ ω, (itoDriftError X f T n u ω) ^ 2 ∂μ) +
+        (∫ ω, (itoQVError X f T n u ω) ^ 2 ∂μ) +
+        ∫ ω, (itoTaylorError X f T n u ω) ^ 2 ∂μ))
       atTop (nhds 0) := by
-    have := (h_A_L2.const_mul 2).add (h_B_L2.const_mul 2)
-    rwa [mul_zero, zero_add] at this
-  have h_E3_L2 : Filter.Tendsto (fun n =>
-      ∫ ω, (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x =>
-              f (min (↑(i : ℕ) * T / ↑(n + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n + 1)) u) ω) ^ 2) ^ 2 ∂μ)
-      atTop (nhds 0) := by
-    exact squeeze_zero (fun n => integral_nonneg fun ω => sq_nonneg _) h_le h_upper
-  -- Step 3f: Extract E3 a.e.-convergent subsequence ms₃
-  -- First compose with ns ∘ ms₁ ∘ ms₂ to get L² convergence along the subsequence
-  obtain ⟨ms₃, hms₃, h_E3_ae_raw⟩ := L2_zero_ae_subseq
-    (h_E3_L2.comp ((hns.comp hms₁.tendsto_atTop).comp hms₂.tendsto_atTop))
-    (fun k => h_E3_sq_int (ns (ms₁ (ms₂ k))))
-    (fun k => h_E3_aesm (ns (ms₁ (ms₂ k))))
-  -- Step 3d: Compose ms = ms₁ ∘ ms₂ ∘ ms₃
-  let ms := fun k => ms₁ (ms₂ (ms₃ k))
-  have hms : StrictMono ms := (hms₁.comp hms₂).comp hms₃
-  -- Transfer uncapped QV a.e. convergence to composed subsequence
-  have h_qv_ae : ∀ᵐ ω ∂μ, Filter.Tendsto (fun k =>
-      ∑ i : Fin (ns (ms k) + 1),
-        (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-         X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2)
-      atTop (nhds (X.quadraticVariation T ω)) := by
-    filter_upwards [h_qv_ae₁] with ω hω
-    exact hω.comp (hms₂.comp hms₃).tendsto_atTop
-  -- Transfer capped QV a.e. convergence through ms₃
-  have h_capped_qv_ae' : ∀ᵐ ω ∂μ, Filter.Tendsto (fun k =>
-      ∑ i : Fin (ns (ms₁ (ms₂ (ms₃ k))) + 1),
-        (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms₁ (ms₂ (ms₃ k))) + 1)) u) ω -
-         X.process (min (↑(i : ℕ) * T / ↑(ns (ms₁ (ms₂ (ms₃ k))) + 1)) u) ω) ^ 2)
-      atTop (nhds (X.quadraticVariation u ω)) := by
-    filter_upwards [h_capped_qv_ae] with ω hω
-    exact hω.comp hms₃.tendsto_atTop
-  -- Step 4: L² convergence along ns ∘ ms via Fatou squeeze
-  have h_qv_L2_nsms := h_qv_L2_ns.comp hms.tendsto_atTop
-  refine ⟨ms, ?_⟩
-  -- Define the dominator constant (from crude error bounds)
-  -- error² ≤ 4(E1² + E2² + E3² + E4²) ≤ C_det + C_rand · Sk_capped²
-  -- where C_det bounds deterministic terms and C_rand bounds Sk-dependent terms
-  -- Sk_capped ≤ Sk_uncapped + boundary², so Sk_capped² ≤ 2Sk_uncapped² + 2boundary⁴
-  -- Sk_uncapped² ≤ 2(Sk_uncapped-QV(T))² + 2QV(T)²
-  -- Combined: C_rand·Sk_capped² ≤ 4C_rand·(Sk-QV)² + 4C_rand·QV² + 2C_rand·boundary⁴
-  set C_det : ℝ := 4 * (2 * Mft * T) ^ 2 + 4 * (2 * Mf' * Mμ * T) ^ 2 +
-    2 * Mf'' ^ 2 * (Mσ ^ 2 * T) ^ 2
-  set C_rand : ℝ := 4 * (Mf'' ^ 2 / 2 + 4 * Mf'' ^ 2) -- ≈ 18 Mf''²
-  -- Boundary partition index: j = ⌊u·(n+1)/T⌋, τ_j = j·T/(n+1)
-  -- For the boundary correction: X(u) - X(τ_j) is the increment over [τ_j, u]
-  -- with u - τ_j ≤ T/(n+1) → 0
-  let bdy_pt (k : ℕ) : ℝ :=
-    ↑(Nat.floor (u * ↑(ns (ms k) + 1) / T)) * T / ↑(ns (ms k) + 1)
-  -- Properties of boundary partition point
-  have h_bdy_nn : ∀ k, 0 ≤ bdy_pt k := fun k => by
-    simp only [bdy_pt]; positivity
-  have h_bdy_le : ∀ k, bdy_pt k ≤ u := by
-    intro k; simp only [bdy_pt]
-    have hN : (0 : ℝ) < ↑(ns (ms k) + 1) := Nat.cast_pos.mpr (Nat.succ_pos _)
-    have hr_nn : 0 ≤ u * ↑(ns (ms k) + 1) / T := by positivity
-    calc (↑⌊u * ↑(ns (ms k) + 1) / T⌋₊ : ℝ) * T / ↑(ns (ms k) + 1)
-        ≤ (u * ↑(ns (ms k) + 1) / T) * T / ↑(ns (ms k) + 1) :=
-          div_le_div_of_nonneg_right
-            (mul_le_mul_of_nonneg_right (Nat.floor_le hr_nn) hT.le) hN.le
-      _ = u := by field_simp
-  -- Lower bound: u - T/(N+1) ≤ bdy_pt k
-  have h_lower : ∀ k, u - T / ↑(ns (ms k) + 1) ≤ bdy_pt k := by
-    intro k; simp only [bdy_pt]
-    have hN : (0 : ℝ) < ↑(ns (ms k) + 1) := Nat.cast_pos.mpr (Nat.succ_pos _)
-    have hr_nn : 0 ≤ u * ↑(ns (ms k) + 1) / T := by positivity
-    have h1 : (↑⌊u * ↑(ns (ms k) + 1) / T⌋₊ : ℝ) ≥
-        u * ↑(ns (ms k) + 1) / T - 1 := by
-      have h_fl := Nat.lt_floor_add_one (u * ↑(ns (ms k) + 1) / T)
-      push_cast at h_fl ⊢; linarith
-    have h2 := div_le_div_of_nonneg_right
-      (mul_le_mul_of_nonneg_right h1 hT.le) hN.le
-    have h3 : (u * ↑(ns (ms k) + 1) / T - 1) * T / ↑(ns (ms k) + 1) =
-        u - T / ↑(ns (ms k) + 1) := by field_simp
-    linarith
-  -- Width T/(N+1) → 0
-  have h_width : Filter.Tendsto (fun k => T / ↑(ns (ms k) + 1)) atTop (nhds 0) := by
-    have h_nsms_nat : Filter.Tendsto (fun k => ns (ms k) + 1) atTop atTop := by
-      rw [Filter.tendsto_atTop_atTop]
-      intro b
-      obtain ⟨N, hN⟩ := Filter.tendsto_atTop_atTop.mp
-        (hns.comp hms.tendsto_atTop) b
-      exact ⟨N, fun k hk => le_trans (hN k hk) (Nat.le_add_right _ 1)⟩
-    have h_cast : Filter.Tendsto (fun k => (↑(ns (ms k) + 1) : ℝ)) atTop atTop :=
-      (tendsto_natCast_atTop_atTop (R := ℝ)).comp h_nsms_nat
-    exact tendsto_const_nhds.div_atTop h_cast
-  -- bdy_pt k → u (squeeze theorem)
-  have h_bdy_conv : Filter.Tendsto (fun k => bdy_pt k) atTop (nhds u) := by
-    have h_lower_tend : Filter.Tendsto (fun k => u - T / ↑(ns (ms k) + 1))
-        atTop (nhds u) := by
-      have := tendsto_const_nhds (x := u) |>.sub h_width
-      rwa [sub_zero] at this
-    exact tendsto_of_tendsto_of_tendsto_of_le_of_le h_lower_tend tendsto_const_nhds
-      h_lower (h_bdy_le ·)
-  -- Apply fatou_squeeze_tendsto_zero_ae (a.e. domination version)
-  apply fatou_squeeze_tendsto_zero_ae
-    (g := fun k ω => C_det + 4 * C_rand *
-      (∑ i : Fin (ns (ms k) + 1),
-        (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-         X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-       X.quadraticVariation T ω) ^ 2 +
-      4 * C_rand * (X.quadraticVariation T ω) ^ 2 +
-      2 * C_rand * (X.process u ω - X.process (bdy_pt k) ω) ^ 4)
-    (G := fun ω => C_det + 4 * C_rand * (X.quadraticVariation T ω) ^ 2)
-  -- (1) f_k ≥ 0
-  · intro k ω; exact sq_nonneg _
-  -- (2) g_k ≥ 0
-  · intro k ω
-    apply add_nonneg (add_nonneg (add_nonneg _ _) _) _
-    · positivity
-    · exact mul_nonneg (by positivity) (sq_nonneg _)
-    · exact mul_nonneg (by positivity) (sq_nonneg _)
-    · exact mul_nonneg (by positivity) (by positivity)
-  -- (3) f_k ≤ g_k a.e. (uniform in k)
-  · rw [ae_all_iff]; intro k
-    -- Provide a.e. integrability hypotheses for ito_error_decomposition
-    have hIcc_finite : volume (Set.Icc (0 : ℝ) u) ≠ ⊤ := by
-      rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top
-    have hint_t_k : ∀ᵐ ω ∂μ, IntegrableOn
-        (fun s => deriv (fun t => f t (X.process s ω)) s) (Set.Icc 0 u) volume := by
-      filter_upwards [X.process_continuous] with ω hω
-      exact (hf_t_cont.comp (continuous_id.prodMk hω)).continuousOn.integrableOn_compact
-        isCompact_Icc
-    have hint_d_k : ∀ᵐ ω ∂μ, IntegrableOn
-        (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
-        (Set.Icc 0 u) volume := by
-      filter_upwards [X.process_continuous] with ω hω
-      exact Integrable.mono'
-        (show IntegrableOn (fun _ => Mf' * Mμ) _ _ from integrableOn_const hIcc_finite)
-        ((hf'_cont.comp (continuous_id.prodMk hω)).aestronglyMeasurable.restrict.mul
-          (X.drift_time_integrable ω u hu).aestronglyMeasurable)
-        (ae_of_all _ fun s => le_trans (norm_mul_le _ _) (by
-          simp only [Real.norm_eq_abs]
-          exact mul_le_mul (hMf' s _) (hMμ s ω) (abs_nonneg _) hMf'_nn))
-    have hint_σ_k : ∀ᵐ ω ∂μ, IntegrableOn
-        (fun s => (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2) (Set.Icc 0 u) volume := by
-      filter_upwards [X.process_continuous] with ω hω
-      have h_half_f'' : Continuous (fun s =>
-          (1:ℝ)/2 * deriv (deriv (fun x => f s x)) (X.process s ω)) :=
-        continuous_const.mul (hf''_cont.comp (continuous_id.prodMk hω))
-      exact Integrable.mono'
-        (show IntegrableOn (fun _ => 1/2 * Mf'' * Mσ ^ 2) _ _ from
-          integrableOn_const hIcc_finite)
-        (h_half_f''.aestronglyMeasurable.restrict.mul
-          (X.diffusion_sq_time_integrable ω u hu).aestronglyMeasurable)
-        (ae_of_all _ fun s => by
-          have h_abs1 : |1/2 * deriv (deriv (fun x => f s x)) (X.process s ω)| =
-              1/2 * |deriv (deriv (fun x => f s x)) (X.process s ω)| := by
-            rw [abs_mul, abs_of_nonneg (by norm_num : (0:ℝ) ≤ 1/2)]
-          have h_abs2 : |(X.diffusion s ω) ^ 2| = (X.diffusion s ω) ^ 2 :=
-            abs_of_nonneg (sq_nonneg _)
-          rw [Real.norm_eq_abs, abs_mul, h_abs1, h_abs2]
-          -- Goal: 1/2 * |f''(X_s)| * σ² ≤ 1/2 * Mf'' * Mσ²
-          exact mul_le_mul
-            (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
-            (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-            (sq_nonneg _)
-            (mul_nonneg (by norm_num) hMf''_nn))
-    -- Error decomposition: error² ≤ 4(E1² + E2² + E3² + E4²)
-    have h_decomp := ito_error_decomposition X f hf_x T hT (ns (ms k)) u hu huT
-      hint_t_k hint_d_k hint_σ_k
-    filter_upwards [h_decomp] with ω hω
-    -- hω: error² ≤ 4 * (E1² + E2² + E3² + E4²)
-    -- Strategy: bound 4(E1²+E2²+E3²+E4²) ≤ C_det + 18Mf''²·Sk_capped²
-    --           then Sk_capped² ≤ 4(Sk_unc-QV)²+4QV²+2bdy⁴
-    --           then ≤ g_k
-    set n_k := ns (ms k)
-    -- Define Sk_capped (partition sum over capped times min(iΔ, u))
-    set Sk_cap := ∑ i : Fin (n_k + 1),
-      (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-       X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2
-    -- Sk_uncapped (full partition sum without capping)
-    set Sk_unc := ∑ i : Fin (n_k + 1),
-      (X.process ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) ω -
-       X.process (↑(i : ℕ) * T / ↑(n_k + 1)) ω) ^ 2
-    set QV := X.quadraticVariation T ω
-    set bdy := X.process u ω - X.process (bdy_pt k) ω
-    -- Step A: 4*(E1²+E2²+E3²+E4²) ≤ C_det + 18·Mf''²·Sk_cap²
-    -- This uses: |E1| ≤ 2Mft·T, |E2| ≤ 2Mf'·Mμ·T,
-    --            |E3| ≤ ½Mf''·(Mσ²·T+Sk_cap), |E4| ≤ 2Mf''·Sk_cap
-    have hA : 4 * ((∫ s in Set.Icc 0 u,
-          deriv (fun t => f t (X.process s ω)) s ∂volume -
-        ∑ i : Fin (n_k + 1),
-          (f (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-           f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω)))^2 +
-        (∫ s in Set.Icc 0 u,
-          deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-        ∑ i : Fin (n_k + 1),
-          deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-            X.drift s ω ∂volume))^2 +
-        (∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n_k + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2)^2 +
-        (∑ i : Fin (n_k + 1),
-          (f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-           f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-           deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-           (1 : ℝ) / 2 *
-            deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2))^2) ≤
-      C_det + 18 * Mf'' ^ 2 * Sk_cap ^ 2 := by
-      -- Name the 4 error terms for clarity
-      set E1 := ∫ s in Set.Icc 0 u,
-          deriv (fun t => f t (X.process s ω)) s ∂volume -
-        ∑ i : Fin (n_k + 1),
-          (f (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-           f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω))
-      set E2 := ∫ s in Set.Icc 0 u,
-          deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-        ∑ i : Fin (n_k + 1),
-          deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-          (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-            X.drift s ω ∂volume)
-      set E3 := ∫ s in Set.Icc 0 u,
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-          (X.diffusion s ω) ^ 2 ∂volume -
-        ∑ i : Fin (n_k + 1),
-          (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2
-      set E4 := ∑ i : Fin (n_k + 1),
-          (f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-           f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-           deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-            (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-           (1 : ℝ) / 2 *
-            deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2)
-      -- Absolute value bounds on each error term
-      -- E1: time Riemann error |∫∂_tf - Σ Δf| ≤ |∫∂_tf| + |Σ Δf| ≤ Mft·T + Mft·T
-      have hE1_abs : |E1| ≤ 2 * Mft * T := by
-        -- Triangle: |int - sum| ≤ |int| + |sum|
-        have h_tri : |E1| ≤
-            |∫ s in Set.Icc 0 u,
-              deriv (fun t => f t (X.process s ω)) s ∂volume| +
-            |∑ i : Fin (n_k + 1),
-              (f (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-                (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-               f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω))| := by
-          simp only [E1, ← Real.norm_eq_abs]; exact norm_sub_le _ _
-        -- Integral bound: |∫ ∂_tf| ≤ Mft · T
-        have h_int : |∫ s in Set.Icc 0 u,
-            deriv (fun t => f t (X.process s ω)) s ∂volume| ≤ Mft * T := by
-          rw [← Real.norm_eq_abs]
-          exact integral_abs_le_of_bdd _ Mft hMft_nn
-            (fun s => by rw [Real.norm_eq_abs]; exact hMft s _) u T hu huT
-        -- Sum bound: |Σ Δf| ≤ Mft · T via MVT + mesh
-        have h_sum : |∑ i : Fin (n_k + 1),
-            (f (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω))| ≤
-            Mft * T := by
-          have hN : (0 : ℝ) < ↑(n_k + 1) := Nat.cast_pos.mpr (Nat.succ_pos _)
-          -- Each |Δf_i| ≤ Mft * T/(n+1) by MVT + mesh bound
-          calc |∑ i : Fin (n_k + 1), _|
-              ≤ ∑ i : Fin (n_k + 1),
-                |f (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-                 f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω)| :=
-                Finset.abs_sum_le_sum_abs _ _
-            _ ≤ ∑ _i : Fin (n_k + 1), Mft * (T / ↑(n_k + 1)) :=
-                Finset.sum_le_sum fun i _ => by
-                  -- MVT: |f(a,y) - f(b,y)| ≤ Mft * |a - b|
-                  have h_mvt := time_lipschitz hf_t hMft
-                    (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u)
-                    (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                    (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω)
-                  -- Mesh: |t_{i+1}' - t_i'| ≤ T/(n+1)
-                  have h_mesh : |min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u -
-                      min (↑(i : ℕ) * T / ↑(n_k + 1)) u| ≤ T / ↑(n_k + 1) := by
-                    have h_step : (↑(i : ℕ) : ℝ) * T / ↑(n_k + 1) ≤
-                        (↑(i : ℕ) + 1) * T / ↑(n_k + 1) := by
-                      apply div_le_div_of_nonneg_right _ hN.le
-                      exact mul_le_mul_of_nonneg_right (by linarith) hT.le
-                    rw [abs_le]; constructor
-                    · linarith [min_le_min_right u h_step, div_nonneg hT.le hN.le]
-                    · have := min_sub_min_le_sub h_step (c := u)
-                      have : (↑(i : ℕ) + 1) * T / ↑(n_k + 1) - ↑(i : ℕ) * T / ↑(n_k + 1) =
-                        T / ↑(n_k + 1) := by ring
-                      linarith
-                  calc |f _ _ - f _ _| ≤ Mft * |_ - _| := h_mvt
-                    _ ≤ Mft * (T / ↑(n_k + 1)) :=
-                        mul_le_mul_of_nonneg_left h_mesh hMft_nn
-            _ = ↑(n_k + 1) * (Mft * (T / ↑(n_k + 1))) := by
-                rw [Finset.sum_const, Finset.card_fin, nsmul_eq_mul]
-            _ = Mft * T := by field_simp
-        linarith
-      -- E2: drift Riemann error |∫f'μ - Σ f'·∫μ| ≤ Mf'·Mμ·T + Mf'·Mμ·T
-      have hE2_abs : |E2| ≤ 2 * Mf' * Mμ * T := by
-        -- Triangle: |int - sum| ≤ |int| + |sum|
-        have h_tri : |E2| ≤
-            |∫ s in Set.Icc 0 u,
-              deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume| +
-            |∑ i : Fin (n_k + 1),
-              deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-                (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-              (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-                X.drift s ω ∂volume)| := by
-          simp only [E2, ← Real.norm_eq_abs]; exact norm_sub_le _ _
-        -- Integral bound: |∫ f'·μ| ≤ Mf'·Mμ·T
-        have h_int : |∫ s in Set.Icc 0 u,
-            deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume| ≤
-            Mf' * Mμ * T := by
-          rw [← Real.norm_eq_abs]
-          exact integral_abs_le_of_bdd _ (Mf' * Mμ) (by positivity)
-            (fun s => by
-              rw [Real.norm_eq_abs]
-              calc |deriv (fun x => f s x) (X.process s ω) * X.drift s ω|
-                  ≤ |deriv (fun x => f s x) (X.process s ω)| * |X.drift s ω| := (abs_mul _ _).le
-                _ ≤ Mf' * Mμ := mul_le_mul (hMf' s _) (hMμ s ω)
-                    (abs_nonneg _) hMf'_nn) u T hu huT
-        -- Sum bound: |Σ f'·∫μ| ≤ Mf'·Mμ·T via mesh bound
-        have h_sum : |∑ i : Fin (n_k + 1),
-            deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-              X.drift s ω ∂volume)| ≤ Mf' * Mμ * T := by
-          have hN : (0 : ℝ) < ↑(n_k + 1) := Nat.cast_pos.mpr (Nat.succ_pos _)
-          calc |∑ i : Fin (n_k + 1), _|
-              ≤ ∑ i : Fin (n_k + 1), |deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-                  (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-                (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-                  X.drift s ω ∂volume)| :=
-                Finset.abs_sum_le_sum_abs _ _
-            _ ≤ ∑ _i : Fin (n_k + 1), Mf' * Mμ * (T / ↑(n_k + 1)) :=
-                Finset.sum_le_sum fun i _ => by
-                  -- |f'| ≤ Mf', |∫μ| ≤ Mμ·mesh
-                  have h_f' := hMf' (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                    (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω)
-                  -- mesh bound on sub-interval length
-                  have h_step : (↑(i : ℕ) : ℝ) * T / ↑(n_k + 1) ≤
-                      (↑(i : ℕ) + 1) * T / ↑(n_k + 1) := by
-                    apply div_le_div_of_nonneg_right _ hN.le
-                    exact mul_le_mul_of_nonneg_right (by linarith) hT.le
-                  have h_mesh_nn : 0 ≤ min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u -
-                      min (↑(i : ℕ) * T / ↑(n_k + 1)) u :=
-                    sub_nonneg.mpr (min_le_min_right u h_step)
-                  have h_mesh_le : min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u -
-                      min (↑(i : ℕ) * T / ↑(n_k + 1)) u ≤ T / ↑(n_k + 1) := by
-                    have h1 := min_sub_min_le_sub h_step (c := u)
-                    have h2 : (↑(i : ℕ) + 1) * T / ↑(n_k + 1) - ↑(i : ℕ) * T / ↑(n_k + 1) =
-                      T / ↑(n_k + 1) := by ring
-                    linarith
-                  -- bound on integral: |∫ μ| ≤ Mμ * mesh
-                  have h_int_mu : |∫ s in Set.Icc
-                      (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                      (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u),
-                      X.drift s ω ∂volume| ≤ Mμ * (T / ↑(n_k + 1)) := by
-                    rw [← Real.norm_eq_abs]
-                    calc ‖∫ s in Set.Icc _ _, X.drift s ω ∂volume‖
-                        ≤ Mμ * (volume (Set.Icc
-                          (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-                          (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u))).toReal :=
-                          norm_setIntegral_le_of_norm_le_const
-                            (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top)
-                            (fun s _ => by rw [Real.norm_eq_abs]; exact hMμ s ω)
-                      _ ≤ Mμ * (T / ↑(n_k + 1)) := by
-                          rw [Real.volume_Icc, ENNReal.toReal_ofReal h_mesh_nn]
-                          exact mul_le_mul_of_nonneg_left h_mesh_le hMμ_nn
-                  calc |_ * _| ≤ |_| * |_| := (abs_mul _ _).le
-                    _ ≤ Mf' * (Mμ * (T / ↑(n_k + 1))) :=
-                        mul_le_mul h_f' h_int_mu (abs_nonneg _) hMf'_nn
-                    _ = Mf' * Mμ * (T / ↑(n_k + 1)) := by ring
-            _ = ↑(n_k + 1) * (Mf' * Mμ * (T / ↑(n_k + 1))) := by
-                rw [Finset.sum_const, Finset.card_fin, nsmul_eq_mul]
-            _ = Mf' * Mμ * T := by field_simp
-        linarith
-      -- E3: QV weighted error |∫½f''σ² - Σ½f''ΔX²| ≤ ½Mf''·Mσ²·T + ½Mf''·Sk
-      have hE3_abs : |E3| ≤ 1 / 2 * Mf'' * (Mσ ^ 2 * T + Sk_cap) := by
-        -- Integral absolute value bound: |∫½f''σ²| ≤ ½Mf''·Mσ²·T
-        have h_int_bnd : |∫ s in Set.Icc 0 u,
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 ∂volume| ≤ 1 / 2 * Mf'' * Mσ ^ 2 * T := by
-          rw [← Real.norm_eq_abs]
-          exact integral_abs_le_of_bdd _ (1 / 2 * Mf'' * Mσ ^ 2) (by positivity)
-            (fun s => by
-              rw [Real.norm_eq_abs, abs_mul, abs_mul]
-              have hab1 : |((1 : ℝ) / 2)| = 1 / 2 :=
-                abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)
-              have hab2 : |(X.diffusion s ω) ^ 2| = (X.diffusion s ω) ^ 2 :=
-                abs_of_nonneg (sq_nonneg (X.diffusion s ω))
-              rw [hab1, hab2]
-              have h1 := hMf'' s (X.process s ω)
-              have h3 : (X.diffusion s ω) ^ 2 ≤ Mσ ^ 2 :=
-                sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2
-              nlinarith [abs_nonneg (deriv (deriv (fun x => f s x)) (X.process s ω))])
-            u T hu huT
-        -- Sum absolute value bound: |Σ½f''ΔX²| ≤ ½Mf''·Sk_cap
-        have h_sum_bnd : |∑ i : Fin (n_k + 1),
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2| ≤
-            1 / 2 * Mf'' * Sk_cap := by
-          exact abs_sum_mul_le_of_abs_le_nonneg (s := Finset.univ)
-            (c := fun i : Fin (n_k + 1) => (1 : ℝ) / 2 *
-              deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-                (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω))
-            (d := fun i : Fin (n_k + 1) =>
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2)
-            (C := 1 / 2 * Mf'') (by positivity)
-            (fun i _ => by
-              rw [abs_mul, abs_of_nonneg (by norm_num : (0 : ℝ) ≤ 1 / 2)]
-              exact mul_le_mul_of_nonneg_left (hMf'' _ _) (by norm_num))
-            (fun i _ => sq_nonneg _)
-        -- Triangle: |E3| = |int - sum| ≤ |int| + |sum|
-        have h_tri : |E3| ≤ |∫ s in Set.Icc 0 u,
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 ∂volume| +
-          |∑ i : Fin (n_k + 1),
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2| := by
-          simp only [E3, ← Real.norm_eq_abs]
-          exact norm_sub_le _ _
-        linarith
-      -- E4: Taylor remainder |Σ R_i| ≤ 2·Mf''·Sk_cap
-      -- Uses c2_taylor_remainder_bound with oscillation bound 2·Mf''
-      have hE4_abs : |E4| ≤ 2 * Mf'' * Sk_cap := by
-        -- Triangle inequality on sum: |Σ a_i| ≤ Σ |a_i|
-        have h_tri : |E4| ≤ ∑ i : Fin (n_k + 1),
-            |f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-             deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-             (1 : ℝ) / 2 *
-              deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-                (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2| := by
-          simp only [E4]; exact Finset.abs_sum_le_sum_abs _ _
-        -- Each |E4_i| ≤ 2·Mf''·ΔX_i² via c2_taylor_remainder_bound
-        have h_each : ∀ i : Fin (n_k + 1),
-            |f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u)
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-             deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) -
-             (1 : ℝ) / 2 *
-              deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) x))
-                (X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2| ≤
-            2 * Mf'' *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2 := by
-          intro i
-          set t_i := min (↑(i : ℕ) * T / ↑(n_k + 1)) u
-          set x_i := X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω
-          set x_i1 := X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω
-          set Δx := x_i1 - x_i with hΔx_def
-          -- Oscillation bound: |f''(t_i, y) - f''(t_i, x_i)| ≤ 2·Mf'' for all y
-          have h_osc : ∀ y ∈ Set.uIcc x_i (x_i + Δx),
-              |deriv (deriv (fun x => f t_i x)) y -
-               deriv (deriv (fun x => f t_i x)) x_i| ≤ 2 * Mf'' := by
-            intro y _
-            calc |deriv (deriv (fun x => f t_i x)) y -
-                  deriv (deriv (fun x => f t_i x)) x_i|
-                ≤ |deriv (deriv (fun x => f t_i x)) y| +
-                  |deriv (deriv (fun x => f t_i x)) x_i| := by
-                    simp only [← Real.norm_eq_abs]; exact norm_sub_le _ _
-              _ ≤ Mf'' + Mf'' := add_le_add (hMf'' t_i y) (hMf'' t_i x_i)
-              _ = 2 * Mf'' := by ring
-          -- Apply c2_taylor_remainder_bound
-          have h_taylor := c2_taylor_remainder_bound (hf_x t_i) x_i Δx
-            (by positivity) h_osc
-          -- Rewrite x_i + Δx = x_i1 in the Taylor bound
-          have hx_eq : x_i + Δx = x_i1 := by rw [hΔx_def]; ring
-          rw [hx_eq] at h_taylor
-          exact h_taylor
-        -- Sum the bounds: Σ |E4_i| ≤ 2Mf'' · Σ ΔX_i² = 2Mf'' · Sk_cap
-        calc |E4| ≤ ∑ i : Fin (n_k + 1), _ := h_tri
-          _ ≤ ∑ i : Fin (n_k + 1), (2 * Mf'' *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(n_k + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(n_k + 1)) u) ω) ^ 2) :=
-            Finset.sum_le_sum fun i _ => h_each i
-          _ = 2 * Mf'' * Sk_cap := by rw [← Finset.mul_sum]
-      -- Combine: sq ≤ sq of bound, then arithmetic
-      have hE1_sq : E1 ^ 2 ≤ (2 * Mft * T) ^ 2 :=
-        sq_le_sq' (abs_le.mp hE1_abs).1 (abs_le.mp hE1_abs).2
-      have hE2_sq : E2 ^ 2 ≤ (2 * Mf' * Mμ * T) ^ 2 :=
-        sq_le_sq' (abs_le.mp hE2_abs).1 (abs_le.mp hE2_abs).2
-      have hE3_sq : E3 ^ 2 ≤ (1 / 2 * Mf'' * (Mσ ^ 2 * T + Sk_cap)) ^ 2 :=
-        sq_le_sq' (abs_le.mp hE3_abs).1 (abs_le.mp hE3_abs).2
-      have hE4_sq : E4 ^ 2 ≤ (2 * Mf'' * Sk_cap) ^ 2 :=
-        sq_le_sq' (abs_le.mp hE4_abs).1 (abs_le.mp hE4_abs).2
-      -- (a+b)² ≤ 2a²+2b² for E3
-      have hE3_expand : (1 / 2 * Mf'' * (Mσ ^ 2 * T + Sk_cap)) ^ 2 ≤
-          1 / 2 * Mf'' ^ 2 * (Mσ ^ 2 * T) ^ 2 + 1 / 2 * Mf'' ^ 2 * Sk_cap ^ 2 := by
-        nlinarith [sq_nonneg (Mσ ^ 2 * T - Sk_cap)]
-      -- Non-negativity for Sk_cap
-      have hSk_nn : 0 ≤ Sk_cap := Finset.sum_nonneg fun i _ => sq_nonneg _
-      -- Final arithmetic
-      nlinarith [sq_nonneg Mf'', sq_nonneg Sk_cap, sq_nonneg (Mft * T),
-                  sq_nonneg (Mf' * Mμ * T), sq_nonneg (Mσ ^ 2 * T)]
-    -- Step B: Sk_cap ≤ Sk_unc + bdy²
-    have hSk_le : Sk_cap ≤ Sk_unc + bdy ^ 2 :=
-      capped_qv_le_uncapped X T hT n_k u hu huT ω
-    -- Step C: Sk_cap² ≤ 4(Sk_unc-QV)² + 4·QV² + 2·bdy⁴
-    have hSk_sq : Sk_cap ^ 2 ≤ 4 * (Sk_unc - QV) ^ 2 +
-        4 * QV ^ 2 + 2 * bdy ^ 4 := by
-      have h_Sk_cap_nn : 0 ≤ Sk_cap := Finset.sum_nonneg fun i _ => sq_nonneg _
-      -- Sk² ≤ (Sk_unc + bdy²)² ≤ 2·Sk_unc²+2·bdy⁴
-      have h1 : Sk_cap ^ 2 ≤ 2 * Sk_unc ^ 2 + 2 * bdy ^ 4 := by
-        nlinarith [hSk_le, h_Sk_cap_nn, sq_nonneg (Sk_unc - bdy ^ 2)]
-      -- Sk_unc² ≤ 2(Sk_unc-QV)²+2QV²
-      have h2 : Sk_unc ^ 2 ≤ 2 * (Sk_unc - QV) ^ 2 + 2 * QV ^ 2 := by
-        nlinarith [sq_nonneg (Sk_unc - 2 * QV)]
-      nlinarith
-    -- Step D: 18Mf''²·Sk_cap² ≤ 4C_rand·(Sk-QV)² + 4C_rand·QV² + 2C_rand·bdy⁴
-    -- since C_rand = 18Mf''² and 72Mf''² = 4*18Mf''², 36Mf''² = 2*18Mf''²
-    have hD : C_det + 18 * Mf'' ^ 2 * Sk_cap ^ 2 ≤
-        C_det + 4 * C_rand * (Sk_unc - QV) ^ 2 +
-        4 * C_rand * QV ^ 2 + 2 * C_rand * bdy ^ 4 := by
-      have hSk_expand := hSk_sq
-      -- 18Mf''² = C_rand since C_rand = 4*(Mf''²/2+4Mf''²) = 18Mf''²
-      have hC_rand_eq : 18 * Mf'' ^ 2 ≤ C_rand := by
-        simp only [C_rand]; nlinarith [sq_nonneg Mf'']
-      nlinarith [sq_nonneg (Sk_unc - QV), sq_nonneg QV, sq_nonneg bdy,
-                  sq_nonneg (bdy ^ 2), hSk_expand, sq_nonneg Mf'']
-    -- Combine: le_trans hω (le_trans hA hD)
-    linarith [hω, hA, hD]
-  -- (4) f_k → 0 a.e.: error² → 0 along the sub-subsequence
-  · -- Step 1: Get error decomposition for ALL k simultaneously
-    have h_decomp_all : ∀ᵐ ω ∂μ, ∀ k,
-        (siIncrementApprox X f T (ns (ms k)) u ω - itoRemainder X f u ω)^2 ≤
-        4 * ((∫ s in Set.Icc 0 u,
-            deriv (fun t => f t (X.process s ω)) s ∂volume -
-          ∑ i : Fin (ns (ms k) + 1),
-            (f (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω)))^2 +
-        (∫ s in Set.Icc 0 u,
-            deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-          ∑ i : Fin (ns (ms k) + 1),
-            deriv (fun x => f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) *
-            (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u),
-              X.drift s ω ∂volume))^2 +
-        (∫ s in Set.Icc 0 u,
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2 ∂volume -
-          ∑ i : Fin (ns (ms k) + 1),
-            (1 : ℝ) / 2 * deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) x))
-              (X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) *
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) ^ 2)^2 +
-        (∑ i : Fin (ns (ms k) + 1),
-            (f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u)
-              (X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) -
-             deriv (fun x => f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) -
-             (1 : ℝ) / 2 *
-              deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) x))
-                (X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) *
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω -
-               X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) ^ 2))^2) := by
-      rw [ae_all_iff]; intro k
-      have hIcc_finite : volume (Set.Icc (0 : ℝ) u) ≠ ⊤ := by
-        rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top
-      have hint_t_k : ∀ᵐ ω ∂μ, IntegrableOn
-          (fun s => deriv (fun t => f t (X.process s ω)) s) (Set.Icc 0 u) volume := by
-        filter_upwards [X.process_continuous] with ω hω
-        exact (hf_t_cont.comp (continuous_id.prodMk hω)).continuousOn.integrableOn_compact
-          isCompact_Icc
-      have hint_d_k : ∀ᵐ ω ∂μ, IntegrableOn
-          (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
-          (Set.Icc 0 u) volume := by
-        filter_upwards [X.process_continuous] with ω hω
-        exact Integrable.mono'
-          (show IntegrableOn (fun _ => Mf' * Mμ) _ _ from
-            integrableOn_const hIcc_finite)
-          ((hf'_cont.comp (continuous_id.prodMk hω)).aestronglyMeasurable.restrict.mul
-            (X.drift_time_integrable ω u hu).aestronglyMeasurable)
-          (ae_of_all _ fun s => le_trans (norm_mul_le _ _) (by
-            simp only [Real.norm_eq_abs]
-            exact mul_le_mul (hMf' s _) (hMμ s ω) (abs_nonneg _) hMf'_nn))
-      have hint_σ_k : ∀ᵐ ω ∂μ, IntegrableOn
-          (fun s => (1 : ℝ) / 2 * deriv (deriv (fun x => f s x)) (X.process s ω) *
-            (X.diffusion s ω) ^ 2) (Set.Icc 0 u) volume := by
-        filter_upwards [X.process_continuous] with ω hω
-        have h_half_f'' : Continuous (fun s =>
-            (1:ℝ)/2 * deriv (deriv (fun x => f s x)) (X.process s ω)) :=
-          continuous_const.mul (hf''_cont.comp (continuous_id.prodMk hω))
-        exact Integrable.mono'
-          (show IntegrableOn (fun _ => 1/2 * Mf'' * Mσ ^ 2) _ _ from
-            integrableOn_const hIcc_finite)
-          (h_half_f''.aestronglyMeasurable.restrict.mul
-            (X.diffusion_sq_time_integrable ω u hu).aestronglyMeasurable)
-          (ae_of_all _ fun s => by
-            have h_abs1 : |1/2 * deriv (deriv (fun x => f s x)) (X.process s ω)| =
-                1/2 * |deriv (deriv (fun x => f s x)) (X.process s ω)| := by
-              rw [abs_mul, abs_of_nonneg (by norm_num : (0:ℝ) ≤ 1/2)]
-            have h_abs2 : |(X.diffusion s ω) ^ 2| = (X.diffusion s ω) ^ 2 :=
-              abs_of_nonneg (sq_nonneg _)
-            rw [Real.norm_eq_abs, abs_mul, h_abs1, h_abs2]
-            exact mul_le_mul
-              (mul_le_mul_of_nonneg_left (hMf'' s _) (by norm_num))
-              (sq_le_sq' (abs_le.mp (hMσ s ω)).1 (abs_le.mp (hMσ s ω)).2)
-              (sq_nonneg _)
-              (mul_nonneg (by norm_num) hMf''_nn))
-      exact ito_error_decomposition X f hf_x T hT (ns (ms k)) u hu huT
-        hint_t_k hint_d_k hint_σ_k
-    -- Step 2: Squeeze: 0 ≤ error² ≤ 4*(E1²+E2²+E3²+E4²) → 0
-    filter_upwards [h_decomp_all, h_capped_qv_ae', h_E3_ae_raw, X.process_continuous]
-      with ω hdecomp hcqv h_e3 hcont
-    apply squeeze_zero (fun k => sq_nonneg _) hdecomp
-    -- Goal: Tendsto (fun k => 4*(E1²+E2²+E3²+E4²)) atTop (nhds 0)
-    -- Decompose into 4 individual convergences using tendsto_four_sq_sum
-    apply tendsto_four_sq_sum
-    · -- E1 (time-Riemann error) → 0: ∫∂ₜf ds - Σ[f(τ_{i+1},X_{i+1}) - f(τᵢ,X_{i+1})] → 0
-      -- By FTC: f(τᵢ₊₁,x) - f(τᵢ,x) = ∫_{τᵢ}^{τᵢ₊₁} ∂ₜf(s,x) ds
-      -- By integral splitting + subtraction: E1 = Σ ∫_{Iᵢ} [∂ₜf(s,X(s)) - ∂ₜf(s,X(τᵢ₊₁))] ds
-      -- Per-interval UC bound: |∂ₜf(s,X(s)) - ∂ₜf(s,X(τᵢ₊₁))| < η
-      -- Sum bound: Σ η·Δτᵢ = η·u < ε
-      rw [Metric.tendsto_atTop]; intro ε hε
-      have hXω_uc : UniformContinuousOn (fun s => X.process s ω) (Set.Icc 0 u) :=
-        isCompact_Icc.uniformContinuousOn_of_continuous
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-      obtain ⟨R, hR_pos, hR⟩ : ∃ R : ℝ, 0 < R ∧
-          ∀ s ∈ Set.Icc (0 : ℝ) u, |X.process s ω| ≤ R := by
-        obtain ⟨R₀, hR₀⟩ := (isCompact_Icc (a := (0:ℝ)) (b := u)).image_of_continuousOn
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-          |>.isBounded.subset_closedBall 0
-        exact ⟨max R₀ 1, by positivity, fun s hs => by
-          have := hR₀ ⟨s, hs, rfl⟩
-          rw [Metric.mem_closedBall, dist_zero_right] at this
-          exact (Real.norm_eq_abs _ ▸ this).trans (le_max_left _ _)⟩
-      set K_e1 := Set.Icc (0 : ℝ) u ×ˢ Metric.closedBall (0 : ℝ) R
-      have hK_cpt : IsCompact K_e1 := isCompact_Icc.prod (isCompact_closedBall 0 R)
-      have hft_uc : UniformContinuousOn
-          (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1) K_e1 :=
-        hK_cpt.uniformContinuousOn_of_continuous hf_t_cont.continuousOn
-      set η := ε / (u + 1) with hη_def
-      have h_denom_pos : 0 < u + 1 := by linarith
-      have hη_pos : 0 < η := div_pos hε h_denom_pos
-      obtain ⟨δ_f, hδ_f_pos, hδ_f⟩ := (Metric.uniformContinuousOn_iff.mp hft_uc) η hη_pos
-      obtain ⟨δ_X, hδ_X_pos, hδ_X⟩ :=
-        (Metric.uniformContinuousOn_iff.mp hXω_uc) δ_f hδ_f_pos
-      obtain ⟨N_m, hN_m⟩ := (Metric.tendsto_atTop.mp h_width) δ_X hδ_X_pos
-      refine ⟨N_m, fun k hk => ?_⟩
-      rw [Real.dist_eq, sub_zero]
-      set nk := ns (ms k) + 1 with hnk_def
-      have hnk_pos : (0 : ℝ) < ↑nk := Nat.cast_pos.mpr (Nat.succ_pos _)
-      have hmesh : T / ↑nk < δ_X := by
-        have := hN_m k hk
-        rwa [Real.dist_eq, sub_zero,
-          abs_of_nonneg (div_nonneg hT.le (Nat.cast_nonneg _))] at this
-      -- |E1_k| ≤ η·u < ε via FTC + integral splitting + UC + telescoping
-      -- Uses ftc_set_integral + integral_eq_sum_capped_intervals +
-      -- norm_setIntegral_le_of_norm_le_const + sum_capped_partition_widths.
-      -- Per-interval: for s ∈ [τᵢ, τᵢ₊₁], |s - τᵢ₊₁| ≤ T/nk < δ_X,
-      -- so |X(s) - X(τᵢ₊₁)| < δ_f by UC of X.
-      -- Then dist((s,X(s)), (s,X(τᵢ₊₁))) = |X(s)-X(τᵢ₊₁)| < δ_f,
-      -- so |∂ₜf(s,X(s)) - ∂ₜf(s,X(τᵢ₊₁))| < η by UC of ∂ₜf on K.
-      calc |∫ s in Set.Icc 0 u,
-            deriv (fun t => f t (X.process s ω)) s ∂volume -
-          ∑ i : Fin nk,
-            (f (min ((↑(i : ℕ) + 1) * T / ↑nk) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑nk) u)
-              (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω))|
-          ≤ η * u := by
-            -- Integrability of s ↦ ∂ₜf(s, X(s,ω)) on [0,u]
-            have hg_int : IntegrableOn
-                (fun s => deriv (fun t => f t (X.process s ω)) s)
-                (Set.Icc 0 u) volume :=
-              (hf_t_cont.comp (continuous_id.prodMk hcont)).continuousOn.integrableOn_compact
-                isCompact_Icc
-            -- Apply partition error bound with C = η, n = ns (ms k)
-            apply partition_error_bound hg_int hη_pos.le hT hu huT
-            -- Per-interval bound: |∫_{Iᵢ} ∂ₜf(s,X(s)) - c(i)| ≤ η·Δτ
-            intro i
-            -- Interval monotonicity
-            have hi_le : (↑(i : ℕ) : ℝ) * T / ↑nk ≤
-                (↑(i : ℕ) + 1) * T / ↑nk :=
-              div_le_div_of_nonneg_right
-                (mul_le_mul_of_nonneg_right (by linarith) hT.le) hnk_pos.le
-            have hτ_le : min (↑(i : ℕ) * T / ↑nk) u ≤
-                min ((↑(i : ℕ) + 1) * T / ↑nk) u :=
-              min_le_min hi_le le_rfl
-            -- Bounds
-            have hτ_lo_nn : 0 ≤ min (↑(i : ℕ) * T / ↑nk) u :=
-              le_min (by positivity) hu
-            have hτ_hi_le_u : min ((↑(i : ℕ) + 1) * T / ↑nk) u ≤ u :=
-              min_le_right _ _
-            -- Width ≤ mesh
-            have hwidth : min ((↑(i : ℕ) + 1) * T / ↑nk) u -
-                min (↑(i : ℕ) * T / ↑nk) u ≤ T / ↑nk :=
-              (min_sub_min_le_sub hi_le).trans (le_of_eq (by ring))
-            -- [τ_lo, τ_hi] ⊆ [0, u]
-            have hτ_sub : Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ⊆ Set.Icc 0 u :=
-              Set.Icc_subset_Icc hτ_lo_nn hτ_hi_le_u
-            -- FTC: f(τ_{i+1}, x) - f(τ_i, x) = ∫ ∂ₜf(s, x) ds
-            have hftc :
-                f (min ((↑(i : ℕ) + 1) * T / ↑nk) u)
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) -
-                f (min (↑(i : ℕ) * T / ↑nk) u)
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) =
-                ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                  deriv (fun t => f t
-                    (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω)) s
-                  ∂volume :=
-              ftc_set_integral
-                (hf_t (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω))
-                (hf_t_cont.comp (continuous_id.prodMk continuous_const))
-                hτ_le
-            rw [hftc]
-            -- ∫g - ∫h = ∫(g-h)
-            have hg_sub : IntegrableOn
-                (fun s => deriv (fun t => f t (X.process s ω)) s)
-                (Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) volume :=
-              hg_int.mono_set hτ_sub
-            have hh_sub : IntegrableOn
-                (fun s => deriv (fun t => f t
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω)) s)
-                (Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) volume :=
-              (hf_t_cont.comp (continuous_id.prodMk continuous_const)).continuousOn.integrableOn_compact
-                isCompact_Icc
-            rw [(MeasureTheory.integral_sub hg_sub hh_sub).symm]
-            -- Pointwise bound: |∂ₜf(s,X(s)) - ∂ₜf(s,X(τ_hi))| ≤ η
-            have hpw : ∀ s ∈ Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                ‖deriv (fun t => f t (X.process s ω)) s -
-                 deriv (fun t => f t
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω)) s‖
-                ≤ η := by
-              intro s hs
-              rw [Real.norm_eq_abs]
-              have hs_mem : s ∈ Set.Icc 0 u := hτ_sub hs
-              have hτ_mem : min ((↑(i : ℕ) + 1) * T / ↑nk) u ∈
-                  Set.Icc (0 : ℝ) u :=
-                ⟨hτ_lo_nn.trans hτ_le, hτ_hi_le_u⟩
-              -- |s - τ_hi| < δ_X via mesh bound
-              have hdist_s : dist s
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u) < δ_X := by
-                rw [Real.dist_eq, abs_sub_comm,
-                    abs_of_nonneg (by linarith [hs.2])]
-                linarith [hs.1, hwidth, hmesh]
-              -- UC of X gives |X(s) - X(τ_hi)| < δ_f
-              have hdist_X : dist (X.process s ω)
-                  (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) <
-                  δ_f :=
-                hδ_X s hs_mem _ hτ_mem hdist_s
-              -- K membership
-              have h1 : (s, X.process s ω) ∈ K_e1 :=
-                ⟨hs_mem, Metric.mem_closedBall.mpr (by
-                  rw [dist_zero_right, Real.norm_eq_abs]
-                  exact hR s hs_mem)⟩
-              have h2 : (s, X.process
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) ∈ K_e1 :=
-                ⟨hs_mem, Metric.mem_closedBall.mpr (by
-                  rw [dist_zero_right, Real.norm_eq_abs]
-                  exact hR _ hτ_mem)⟩
-              -- Product distance = X distance (same first component)
-              have hdist_prod : dist (s, X.process s ω)
-                  (s, X.process
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) < δ_f := by
-                rw [dist_prod_same_left]; exact hdist_X
-              -- UC of ∂ₜf gives the bound
-              have huc := hδ_f _ h1 _ h2 hdist_prod
-              rw [Real.dist_eq] at huc; exact le_of_lt huc
-            -- |∫(g-h)| ≤ η · Δτ
-            calc |∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                  (deriv (fun t => f t (X.process s ω)) s -
-                   deriv (fun t => f t
-                    (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω)) s)
-                  ∂volume|
-                ≤ η * volume.real (Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) := by
-                  rw [← Real.norm_eq_abs]
-                  exact norm_setIntegral_le_of_norm_le_const
-                    (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top) hpw
-              _ = η * (min ((↑(i : ℕ) + 1) * T / ↑nk) u -
-                  min (↑(i : ℕ) * T / ↑nk) u) := by
-                  rw [Measure.real, Real.volume_Icc,
-                      ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)]
-        _ < ε := by
-            rw [hη_def]
-            calc ε / (u + 1) * u = ε * (u / (u + 1)) := by ring
-              _ < ε * 1 := by
-                  apply mul_lt_mul_of_pos_left _ hε
-                  rw [div_lt_one h_denom_pos]; linarith
-              _ = ε := mul_one ε
-    · -- E2 (drift-Riemann error) → 0: ∫f'μ ds - Σ f'ᵢ·∫μ dsᵢ → 0
-      -- By integral splitting: ∫₀ᵘ f'·μ = Σ ∫_{Iᵢ} f'·μ
-      -- E2 = Σ [∫_{Iᵢ} f'·μ - f'ᵢ·∫_{Iᵢ} μ] = Σ ∫_{Iᵢ} (f'-f'ᵢ)·μ
-      -- Per-interval: |f'(s,X(s)) - f'(τᵢ,X(τᵢ))| < η (UC of f', UC of X)
-      -- Sum bound: Σ η·Mμ·Δτᵢ = η·Mμ·u < ε
-      rw [Metric.tendsto_atTop]; intro ε hε
-      have hXω_uc : UniformContinuousOn (fun s => X.process s ω) (Set.Icc 0 u) :=
-        isCompact_Icc.uniformContinuousOn_of_continuous
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-      obtain ⟨R, hR_pos, hR⟩ : ∃ R : ℝ, 0 < R ∧
-          ∀ s ∈ Set.Icc (0 : ℝ) u, |X.process s ω| ≤ R := by
-        obtain ⟨R₀, hR₀⟩ := (isCompact_Icc (a := (0:ℝ)) (b := u)).image_of_continuousOn
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-          |>.isBounded.subset_closedBall 0
-        exact ⟨max R₀ 1, by positivity, fun s hs => by
-          have := hR₀ ⟨s, hs, rfl⟩
-          rw [Metric.mem_closedBall, dist_zero_right] at this
-          exact (Real.norm_eq_abs _ ▸ this).trans (le_max_left _ _)⟩
-      set K_e2 := Set.Icc (0 : ℝ) u ×ˢ Metric.closedBall (0 : ℝ) R
-      have hK_cpt : IsCompact K_e2 := isCompact_Icc.prod (isCompact_closedBall 0 R)
-      have hf'_uc_K : UniformContinuousOn
-          (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2) K_e2 :=
-        hK_cpt.uniformContinuousOn_of_continuous hf'_cont.continuousOn
-      set η := ε / (Mμ * u + 1) with hη_def
-      have h_denom_pos : 0 < Mμ * u + 1 := by linarith [mul_nonneg hMμ_nn hu]
-      have hη_pos : 0 < η := div_pos hε h_denom_pos
-      obtain ⟨δ_f, hδ_f_pos, hδ_f⟩ := (Metric.uniformContinuousOn_iff.mp hf'_uc_K) η hη_pos
-      obtain ⟨δ_X, hδ_X_pos, hδ_X⟩ :=
-        (Metric.uniformContinuousOn_iff.mp hXω_uc) (δ_f / 2) (by linarith)
-      obtain ⟨N_m, hN_m⟩ := (Metric.tendsto_atTop.mp h_width)
-        (min (δ_f / 2) δ_X) (by positivity)
-      refine ⟨N_m, fun k hk => ?_⟩
-      rw [Real.dist_eq, sub_zero]
-      set nk := ns (ms k) + 1 with hnk_def
-      have hnk_pos : (0 : ℝ) < ↑nk := Nat.cast_pos.mpr (Nat.succ_pos _)
-      have hmesh : T / ↑nk < min (δ_f / 2) δ_X := by
-        have := hN_m k hk
-        rwa [Real.dist_eq, sub_zero,
-          abs_of_nonneg (div_nonneg hT.le (Nat.cast_nonneg _))] at this
-      -- |E2_k| ≤ η·Mμ·u < ε via integral splitting + UC + bounded drift + telescoping
-      -- Uses integral_eq_sum_capped_intervals + integral linearity +
-      -- norm_setIntegral_le_of_norm_le_const + sum_capped_partition_widths.
-      -- Per-interval: for s ∈ [τᵢ, τᵢ₊₁]:
-      --   |s - τᵢ| ≤ T/nk < δ_f/2, |X(s) - X(τᵢ)| < δ_f/2 (UC of X)
-      --   dist((s,X(s)), (τᵢ,X(τᵢ))) = max(|s-τᵢ|, |X(s)-X(τᵢ)|) < δ_f
-      --   |f'(s,X(s)) - f'(τᵢ,X(τᵢ))| < η by UC of f' on K
-      --   |∫_{Iᵢ} (f'-f'ᵢ)·μ| ≤ η·Mμ·Δτᵢ
-      calc |∫ s in Set.Icc 0 u,
-            deriv (fun x => f s x) (X.process s ω) * X.drift s ω ∂volume -
-          ∑ i : Fin nk,
-            deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-            (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-              X.drift s ω ∂volume)|
-          ≤ η * Mμ * u := by
-            -- Integrability of s ↦ f'(s,X(s))·μ(s) on [0,u]
-            have hIcc_fin : volume (Set.Icc (0 : ℝ) u) ≠ ⊤ := by
-              rw [Real.volume_Icc]; exact ENNReal.ofReal_ne_top
-            have hg_int : IntegrableOn
-                (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
-                (Set.Icc 0 u) volume :=
-              Integrable.mono'
-                (show IntegrableOn (fun _ => Mf' * Mμ) _ _ from
-                  integrableOn_const hIcc_fin)
-                ((hf'_cont.comp (continuous_id.prodMk hcont)).aestronglyMeasurable.restrict.mul
-                  (X.drift_time_integrable ω u hu).aestronglyMeasurable)
-                (ae_of_all _ fun s => le_trans (norm_mul_le _ _) (by
-                  simp only [Real.norm_eq_abs]
-                  exact mul_le_mul (hMf' s _) (hMμ s ω) (abs_nonneg _) hMf'_nn))
-            -- Apply partition error bound with C = η * Mμ
-            apply partition_error_bound hg_int (mul_nonneg hη_pos.le hMμ_nn) hT hu huT
-            -- Per-interval bound
-            intro i
-            -- Interval setup (same as E1)
-            have hi_le : (↑(i : ℕ) : ℝ) * T / ↑nk ≤
-                (↑(i : ℕ) + 1) * T / ↑nk :=
-              div_le_div_of_nonneg_right
-                (mul_le_mul_of_nonneg_right (by linarith) hT.le) hnk_pos.le
-            have hτ_le : min (↑(i : ℕ) * T / ↑nk) u ≤
-                min ((↑(i : ℕ) + 1) * T / ↑nk) u :=
-              min_le_min hi_le le_rfl
-            have hτ_lo_nn : 0 ≤ min (↑(i : ℕ) * T / ↑nk) u :=
-              le_min (by positivity) hu
-            have hτ_hi_le_u : min ((↑(i : ℕ) + 1) * T / ↑nk) u ≤ u :=
-              min_le_right _ _
-            have hwidth : min ((↑(i : ℕ) + 1) * T / ↑nk) u -
-                min (↑(i : ℕ) * T / ↑nk) u ≤ T / ↑nk :=
-              (min_sub_min_le_sub hi_le).trans (le_of_eq (by ring))
-            have hτ_sub : Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ⊆ Set.Icc 0 u :=
-              Set.Icc_subset_Icc hτ_lo_nn hτ_hi_le_u
-            -- Abbreviate τ_lo = min(i*T/nk, u) for the evaluation point
-            -- Note: E2 evaluates f' at τ_lo (not τ_hi as in E1)
-            set f'_val := deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x)
-              (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω)
-            -- Factor constant: f'ᵢ * ∫μ = ∫ f'ᵢ·μ
-            rw [show f'_val * (∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u), X.drift s ω ∂volume) =
-                ∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                f'_val * X.drift s ω ∂volume from
-              (integral_const_mul f'_val _).symm]
-            -- Integrability on sub-interval
-            have hg_sub : IntegrableOn
-                (fun s => deriv (fun x => f s x) (X.process s ω) * X.drift s ω)
-                (Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) volume :=
-              hg_int.mono_set hτ_sub
-            have hh_sub : IntegrableOn
-                (fun s => f'_val * X.drift s ω)
-                (Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                  (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) volume :=
-              (X.drift_time_integrable ω u hu).mono_set hτ_sub |>.const_mul f'_val
-            -- ∫g - ∫h = ∫(g-h)
-            rw [(MeasureTheory.integral_sub hg_sub hh_sub).symm]
-            -- Pointwise bound: ‖g(s) - h(s)‖ ≤ η*Mμ
-            have hpw : ∀ s ∈ Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                ‖deriv (fun x => f s x) (X.process s ω) * X.drift s ω -
-                 f'_val * X.drift s ω‖ ≤ η * Mμ := by
-              intro s hs
-              -- g(s) - h(s) = (f'(s,X(s)) - f'(τ,X(τ))) * μ(s)
-              rw [show deriv (fun x => f s x) (X.process s ω) * X.drift s ω -
-                  f'_val * X.drift s ω =
-                  (deriv (fun x => f s x) (X.process s ω) - f'_val) *
-                  X.drift s ω from by ring]
-              rw [Real.norm_eq_abs, abs_mul]
-              -- |f'(s,X(s)) - f'(τ,X(τ))| < η and |μ(s)| ≤ Mμ
-              have hs_mem : s ∈ Set.Icc 0 u := hτ_sub hs
-              have hτ_mem : min (↑(i : ℕ) * T / ↑nk) u ∈ Set.Icc (0 : ℝ) u :=
-                ⟨hτ_lo_nn, hτ_le.trans hτ_hi_le_u⟩
-              -- Time distance: |s - τᵢ| < δ_f/2
-              have hdist_time : dist s (min (↑(i : ℕ) * T / ↑nk) u) <
-                  δ_f / 2 := by
-                rw [Real.dist_eq, abs_of_nonneg (by linarith [hs.1])]
-                linarith [hs.2, hwidth, lt_min_iff.mp hmesh]
-              -- Space distance: |X(s) - X(τᵢ)| < δ_f/2
-              have hdist_X : dist (X.process s ω)
-                  (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) < δ_f / 2 := by
-                apply hδ_X s hs_mem _ hτ_mem
-                rw [Real.dist_eq, abs_of_nonneg (by linarith [hs.1])]
-                linarith [hs.2, hwidth, (lt_min_iff.mp hmesh).2]
-              -- K membership
-              have h1 : (s, X.process s ω) ∈ K_e2 :=
-                ⟨hs_mem, Metric.mem_closedBall.mpr (by
-                  rw [dist_zero_right, Real.norm_eq_abs]; exact hR s hs_mem)⟩
-              have h2 : (min (↑(i : ℕ) * T / ↑nk) u,
-                  X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ∈ K_e2 :=
-                ⟨hτ_mem, Metric.mem_closedBall.mpr (by
-                  rw [dist_zero_right, Real.norm_eq_abs]; exact hR _ hτ_mem)⟩
-              -- Product distance < δ_f (both components < δ_f/2)
-              have hdist_prod : dist (s, X.process s ω)
-                  (min (↑(i : ℕ) * T / ↑nk) u,
-                   X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) < δ_f := by
-                simp only [Prod.dist_eq]
-                exact max_lt (by linarith [hdist_time]) (by linarith [hdist_X])
-              -- UC of f' gives |f'(s,X(s)) - f'(τ,X(τ))| < η
-              have huc := hδ_f _ h1 _ h2 hdist_prod
-              rw [Real.dist_eq] at huc
-              -- Final: |f'-f'ᵢ| * |μ| ≤ η * Mμ
-              exact mul_le_mul (le_of_lt huc) (hMμ s ω) (abs_nonneg _) hη_pos.le
-            -- |∫(g-h)| ≤ (η*Mμ) · Δτ
-            calc |∫ s in Set.Icc (min (↑(i : ℕ) * T / ↑nk) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u),
-                  (deriv (fun x => f s x) (X.process s ω) * X.drift s ω -
-                   f'_val * X.drift s ω) ∂volume|
-                ≤ (η * Mμ) * volume.real (Set.Icc
-                    (min (↑(i : ℕ) * T / ↑nk) u)
-                    (min ((↑(i : ℕ) + 1) * T / ↑nk) u)) := by
-                  rw [← Real.norm_eq_abs]
-                  exact norm_setIntegral_le_of_norm_le_const
-                    (by rw [Real.volume_Icc]; exact ENNReal.ofReal_lt_top) hpw
-              _ = (η * Mμ) * (min ((↑(i : ℕ) + 1) * T / ↑nk) u -
-                  min (↑(i : ℕ) * T / ↑nk) u) := by
-                  rw [Measure.real, Real.volume_Icc,
-                      ENNReal.toReal_ofReal (sub_nonneg.mpr hτ_le)]
-        _ < ε := by
-            rw [hη_def]
-            calc ε / (Mμ * u + 1) * Mμ * u
-                = ε * (Mμ * u / (Mμ * u + 1)) := by ring
-              _ < ε * 1 := by
-                  apply mul_lt_mul_of_pos_left _ hε
-                  rw [div_lt_one h_denom_pos]; linarith
-              _ = ε := mul_one ε
-    · -- E3 (weighted QV error) → 0: ∫½f''σ² ds - Σ ½f''ᵢ·(ΔXᵢ)² → 0
-      -- This was proved via L² convergence + subsequence extraction (ms₃).
-      -- h_e3 provides E3 → 0 a.e. for this ω from the ms₃ extraction.
-      exact h_e3
-    · -- E4 (Taylor remainder) → 0: Σ Rᵢ → 0
-      -- Follows taylor_remainders_ae_tendsto_zero pattern with capped partitions
-      rw [Metric.tendsto_atTop]; intro ε hε
-      -- Path UC on [0,u]
-      have hXω_uc : UniformContinuousOn (fun s => X.process s ω) (Set.Icc 0 u) :=
-        isCompact_Icc.uniformContinuousOn_of_continuous
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-      -- Path bounded on [0,u]
-      obtain ⟨R, hR_pos, hR⟩ : ∃ R : ℝ, 0 < R ∧
-          ∀ s ∈ Set.Icc (0 : ℝ) u, |X.process s ω| ≤ R := by
-        obtain ⟨R₀, hR₀⟩ := (isCompact_Icc (a := (0:ℝ)) (b := u)).image_of_continuousOn
-          (hcont.continuousOn.mono (Set.Icc_subset_Icc_right huT))
-          |>.isBounded.subset_closedBall 0
-        exact ⟨max R₀ 1, by positivity, fun s hs => by
-          have := hR₀ ⟨s, hs, rfl⟩
-          rw [Metric.mem_closedBall, dist_zero_right] at this
-          exact (Real.norm_eq_abs _ ▸ this).trans (le_max_left _ _)⟩
-      -- Compact K, f'' UC
-      set K_e4 := Set.Icc (0 : ℝ) u ×ˢ Metric.closedBall (0 : ℝ) (R + 1)
-      have hK_cpt : IsCompact K_e4 := isCompact_Icc.prod (isCompact_closedBall 0 (R + 1))
-      set QV_ω := X.quadraticVariation u ω
-      have hQV_nn := X.quadraticVariation_nonneg u ω
-      have hf''_uc : UniformContinuousOn
-          (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2) K_e4 :=
-        hK_cpt.uniformContinuousOn_of_continuous hf''_cont.continuousOn
-      -- QV convergence → S_k eventually bounded by QV + 1
-      obtain ⟨N_qv, hN_qv⟩ := (Metric.tendsto_atTop.mp hcqv) 1 one_pos
-      have hS_bdd : ∀ k ≥ N_qv, ∑ i : Fin (ns (ms k) + 1),
-          (X.process (min ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) u) ω) ^ 2 ≤
-          QV_ω + 1 := by
-        intro k hk; have h := hN_qv k hk
-        rw [Real.dist_eq] at h; have := (abs_lt.mp h).2; linarith
-      -- Choose η = ε / (QV + 2), get δ_f from f'' UC, δ_X from path UC
-      set η := ε / (QV_ω + 2) with hη_def
-      have hη_pos : 0 < η := div_pos hε (by linarith)
-      obtain ⟨δ_f, hδ_f_pos, hδ_f⟩ := (Metric.uniformContinuousOn_iff.mp hf''_uc) η hη_pos
-      have hδ_pos : 0 < min δ_f 1 := lt_min hδ_f_pos one_pos
-      obtain ⟨δ_X, hδ_X_pos, hδ_X⟩ :=
-        (Metric.uniformContinuousOn_iff.mp hXω_uc) (min δ_f 1) hδ_pos
-      -- Get N from mesh → 0
-      obtain ⟨N_m, hN_m⟩ := (Metric.tendsto_atTop.mp h_width) δ_X hδ_X_pos
-      -- Main bound for k ≥ max(N_qv, N_m)
-      refine ⟨max N_qv N_m, fun k hk => ?_⟩
-      rw [Real.dist_eq, sub_zero]
-      set nk := ns (ms k) + 1 with hnk_def
-      have hnk_pos : (0 : ℝ) < ↑nk := Nat.cast_pos.mpr (Nat.succ_pos _)
-      -- Mesh bound: T / nk < δ_X
-      have hmesh : T / ↑nk < δ_X := by
-        have := hN_m k (le_of_max_le_right hk)
-        rwa [Real.dist_eq, sub_zero,
-          abs_of_nonneg (div_nonneg hT.le (Nat.cast_nonneg _))] at this
-      -- All capped increments |ΔXᵢ| < min(δ_f, 1)
-      have h_incr : ∀ i : Fin nk,
-          |X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-           X.process (min (↑(i : ℕ) * T / ↑nk) u) ω| < min δ_f 1 := by
-        intro i
-        have htᵢ : min (↑(i : ℕ) * T / ↑nk) u ∈ Set.Icc (0 : ℝ) u :=
-          ⟨le_min (by positivity) hu, min_le_right _ _⟩
-        have hti1 : min ((↑(i : ℕ) + 1) * T / ↑nk) u ∈ Set.Icc (0 : ℝ) u :=
-          ⟨le_min (by positivity) hu, min_le_right _ _⟩
-        have h_ab : ↑(i : ℕ) * T / ↑nk ≤ (↑(i : ℕ) + 1) * T / ↑nk :=
-          div_le_div_of_nonneg_right (mul_le_mul_of_nonneg_right (by linarith) hT.le)
-            (le_of_lt hnk_pos)
-        have h_nn : 0 ≤ min ((↑(i : ℕ) + 1) * T / ↑nk) u -
-            min (↑(i : ℕ) * T / ↑nk) u :=
-          sub_nonneg.mpr (min_le_min_right u h_ab)
-        have hdist : dist (min (↑(i : ℕ) * T / ↑nk) u)
-            (min ((↑(i : ℕ) + 1) * T / ↑nk) u) < δ_X := by
-          rw [Real.dist_eq, abs_sub_comm, abs_of_nonneg h_nn]
-          calc min ((↑(i : ℕ) + 1) * T / ↑nk) u - min (↑(i : ℕ) * T / ↑nk) u
-              ≤ (↑(i : ℕ) + 1) * T / ↑nk - ↑(i : ℕ) * T / ↑nk :=
-                min_sub_min_le_sub h_ab
-            _ = T / ↑nk := by ring
-            _ < δ_X := hmesh
-        have := hδ_X _ htᵢ _ hti1 hdist
-        rwa [Real.dist_eq, abs_sub_comm] at this
-      -- Per-term Taylor bound: |Rᵢ| ≤ η · (ΔXᵢ)²
-      have h_per_term : ∀ i : Fin nk,
-          |f (min (↑(i : ℕ) * T / ↑nk) u)
-             (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) -
-           f (min (↑(i : ℕ) * T / ↑nk) u)
-             (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-           deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x)
-             (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-             (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-              X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-           (1 : ℝ) / 2 *
-             deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x))
-               (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-             (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-              X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2|
-          ≤ η * (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                 X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2 := by
-        intro i
-        set tᵢ := min (↑(i : ℕ) * T / ↑nk) u
-        set xᵢ := X.process tᵢ ω
-        set hᵢ := X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω - xᵢ
-        have hg : ContDiff ℝ 2 (fun x => f tᵢ x) := hf_x tᵢ
-        have hform : f tᵢ (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) =
-            (fun x => f tᵢ x) (xᵢ + hᵢ) := by simp [hᵢ, xᵢ]
-        rw [hform]
-        apply le_trans (c2_taylor_remainder_bound hg xᵢ hᵢ (le_of_lt hη_pos) ?_)
-        · exact le_rfl
-        -- Bound oscillation of f''(tᵢ, ·) by η on uIcc(xᵢ, xᵢ + hᵢ)
-        intro y hy
-        have hy_near := abs_sub_le_of_mem_uIcc hy
-        have hhi_small := h_incr i
-        have hy_dist : |y - xᵢ| < min δ_f 1 := lt_of_le_of_lt hy_near hhi_small
-        -- tᵢ ∈ [0, u]
-        have htᵢ_mem : tᵢ ∈ Set.Icc (0 : ℝ) u :=
-          ⟨le_min (by positivity) hu, min_le_right _ _⟩
-        -- xᵢ bounded, y bounded, both in K_e4
-        have hxᵢ_bdd : |xᵢ| ≤ R := hR tᵢ htᵢ_mem
-        have hy_bdd : |y| ≤ R + 1 := by
-          have h1 : |y| ≤ |y - xᵢ| + |xᵢ| := by linarith [abs_sub_abs_le_abs_sub y xᵢ]
-          have h2 : |y - xᵢ| < 1 := lt_of_lt_of_le hy_dist (min_le_right δ_f 1)
-          linarith
-        have hxᵢ_K : (tᵢ, xᵢ) ∈ K_e4 :=
-          ⟨htᵢ_mem, Metric.mem_closedBall.mpr (by
-            rw [dist_zero_right, Real.norm_eq_abs]; linarith)⟩
-        have hy_K : (tᵢ, y) ∈ K_e4 :=
-          ⟨htᵢ_mem, Metric.mem_closedBall.mpr (by
-            rw [dist_zero_right, Real.norm_eq_abs]; exact hy_bdd)⟩
-        -- dist((tᵢ,y), (tᵢ,xᵢ)) < δ_f
-        have hdist_pair : dist (tᵢ, y) (tᵢ, xᵢ) < δ_f := by
-          calc dist (tᵢ, y) (tᵢ, xᵢ)
-              = max (dist tᵢ tᵢ) (dist y xᵢ) := Prod.dist_eq
-            _ = max 0 (dist y xᵢ) := by rw [dist_self]
-            _ = dist y xᵢ := max_eq_right dist_nonneg
-            _ < min δ_f 1 := by rwa [Real.dist_eq]
-            _ ≤ δ_f := min_le_left _ _
-        have h_uc := hδ_f (tᵢ, y) hy_K (tᵢ, xᵢ) hxᵢ_K hdist_pair
-        rw [Real.dist_eq] at h_uc
-        simp only [] at h_uc
-        exact le_of_lt h_uc
-      -- Triangle inequality: |Σ Rᵢ| ≤ Σ |Rᵢ| ≤ η · Σ(ΔXᵢ)² ≤ η · (QV+1) < ε
-      calc |∑ i : Fin nk,
-            (f (min (↑(i : ℕ) * T / ↑nk) u)
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑nk) u)
-               (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-             deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x)
-               (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-             (1 : ℝ) / 2 *
-               deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x))
-                 (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2)|
-          ≤ ∑ i : Fin nk,
-            |f (min (↑(i : ℕ) * T / ↑nk) u)
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω) -
-             f (min (↑(i : ℕ) * T / ↑nk) u)
-               (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-             deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x)
-               (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) -
-             (1 : ℝ) / 2 *
-               deriv (deriv (fun x => f (min (↑(i : ℕ) * T / ↑nk) u) x))
-                 (X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) *
-               (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2| :=
-            Finset.abs_sum_le_sum_abs _ _
-        _ ≤ ∑ i : Fin nk,
-            η * (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-                 X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2 :=
-            Finset.sum_le_sum (fun i _ => h_per_term i)
-        _ = η * ∑ i : Fin nk,
-            (X.process (min ((↑(i : ℕ) + 1) * T / ↑nk) u) ω -
-             X.process (min (↑(i : ℕ) * T / ↑nk) u) ω) ^ 2 :=
-            (Finset.mul_sum ..).symm
-        _ ≤ η * (QV_ω + 1) := by
-            exact mul_le_mul_of_nonneg_left
-              (hS_bdd k (le_of_max_le_left hk)) (le_of_lt hη_pos)
-        _ < ε := by
-            rw [hη_def, div_mul_eq_mul_div]
-            have hqv2 : (0 : ℝ) < QV_ω + 2 := by linarith
-            rw [div_lt_iff₀ hqv2]
-            nlinarith
-  -- (5) g_k → G a.e.
-  · filter_upwards [h_qv_ae, X.process_continuous] with ω hω hω_cont
-    -- Term 1: (Sk - QV)² → 0
-    have h_qv_sq : Filter.Tendsto (fun k =>
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2)
-        atTop (nhds 0) := by
-      have hc : Filter.Tendsto (fun _ : ℕ => X.quadraticVariation T ω) atTop
-          (nhds (X.quadraticVariation T ω)) := tendsto_const_nhds
-      have h := (hω.sub hc).pow 2
-      simp only [sub_self, zero_pow (by norm_num : 2 ≠ 0)] at h; exact h
-    -- Term 2: boundary⁴ → 0 (partition point → u, X continuous)
-    have h_bdy : Filter.Tendsto (fun k =>
-        (X.process u ω - X.process (bdy_pt k) ω) ^ 4) atTop (nhds 0) := by
-      have h_xu := hω_cont.continuousAt.tendsto.comp h_bdy_conv
-      have h_sub := (tendsto_const_nhds (x := X.process u ω)).sub h_xu
-      rw [sub_self] at h_sub
-      have := h_sub.pow 4
-      rwa [zero_pow (by norm_num : 4 ≠ 0)] at this
-    -- Build tendsto matching left-assoc structure: C_det + 4C*(Sk-QV)² + 4C*QV² + 2C*bdy⁴
-    have h1 := h_qv_sq.const_mul (4 * C_rand)
-    rw [mul_zero] at h1
-    -- h1: Tendsto (fun k => 4*C_rand*(Sk-QV)²) → 0
-    have h2 := h1.const_add C_det
-    rw [add_zero] at h2
-    -- h2: Tendsto (fun k => C_det + 4*C_rand*(Sk-QV)²) → C_det
-    have h3 := h2.add (tendsto_const_nhds
-      (x := 4 * C_rand * (X.quadraticVariation T ω) ^ 2))
-    -- h3: Tendsto (fun k => C_det + 4*C_rand*(Sk-QV)² + 4*C_rand*QV²) → C_det + 4*C_rand*QV²
-    have h4 := h_bdy.const_mul (2 * C_rand)
-    rw [mul_zero] at h4
-    -- h4: Tendsto (fun k => 2*C_rand*bdy⁴) → 0
-    have h5 := h3.add h4
-    rw [add_zero] at h5
-    -- h5: Tendsto g_k → G  (left-assoc matches goal)
-    exact h5
-  -- (5) f_k integrable
-  · intro k
-    exact si_increment_diff_sq_integrable X f hf_x ⟨Mf', hMf'⟩ T hT.le (ns (ms k)) u hu
-      hrem_int hrem_sq_int
-  -- (6) g_k integrable
-  · intro k
-    exact (((integrable_const C_det).add
-      ((qv_diff_sq_integrable X hMμ hMσ T hT (ns (ms k))).const_mul (4 * C_rand))).add
-      ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))).add
-      ((process_increment_fourth_integrable X hMμ hMσ (bdy_pt k) u
-        (h_bdy_nn k) (h_bdy_le k)).const_mul (2 * C_rand))
-  -- (7) G integrable
-  · exact (integrable_const C_det).add ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))
-  -- (8) ∫g_k → ∫G
-  · -- g_k = G + 4*C_rand*(Sk-QV)² + 2*C_rand*bdy⁴, where both extra terms → 0 in L¹
-    have hG_i : Integrable (fun ω => C_det + 4 * C_rand *
-        (X.quadraticVariation T ω) ^ 2) μ :=
-      (integrable_const C_det).add
-        ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))
-    have hD1_i : ∀ k, Integrable (fun ω => 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2) μ :=
-      fun k => (qv_diff_sq_integrable X hMμ hMσ T hT (ns (ms k))).const_mul (4 * C_rand)
-    have hD2_i : ∀ k, Integrable (fun ω => 2 * C_rand *
-        (X.process u ω - X.process (bdy_pt k) ω) ^ 4) μ :=
-      fun k => (process_increment_fourth_integrable X hMμ hMσ (bdy_pt k) u
-        (h_bdy_nn k) (h_bdy_le k)).const_mul (2 * C_rand)
-    -- Decompose ∫g_k into 4 additive pieces using integral_add
-    -- g_k = (C_det + 4C*(Sk-QV)²) + (4C*QV²) + (2C*bdy⁴)
-    --     left-assoc:  ((C_det + A) + B) + D
-    -- We split as: ∫((C_det+A)+B+D) = ∫((C_det+A)+B) + ∫D = (∫(C_det+A) + ∫B) + ∫D
-    -- Then rearrange to show ∫g_k = ∫G + ∫D1 + ∫D2
-    -- ∫C_det = C_det, ∫4C*(Sk-QV)² → 0, ∫4C*QV² = const, ∫2C*bdy⁴ → 0
+    simpa only [zero_add, mul_zero] using
+      (((h_E1_L2.add h_E2_L2).add h_E3_L2).add h_E4_L2).const_mul 4
+  exact squeeze_zero
+    (fun n => integral_nonneg fun ω => sq_nonneg _) h_le h_upper
 
-    -- Integrability of first two addends combined
-    have h_first_two_i : ∀ k, Integrable (fun ω => C_det + 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2) μ :=
-      fun k => (integrable_const C_det).add (hD1_i k)
-    -- Integrability of first three addends combined
-    have h_first_three_i : ∀ k, Integrable (fun ω => C_det + 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2 +
-        4 * C_rand * (X.quadraticVariation T ω) ^ 2) μ :=
-      fun k => (h_first_two_i k).add ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))
-    -- Decompose: ∫g_k = ∫(first three) + ∫D2
-    have h_split1 : ∀ k, ∫ ω, (C_det + 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2 +
-        4 * C_rand * (X.quadraticVariation T ω) ^ 2 +
-        2 * C_rand * (X.process u ω - X.process (bdy_pt k) ω) ^ 4) ∂μ =
-        ∫ ω, (C_det + 4 * C_rand *
-          (∑ i : Fin (ns (ms k) + 1),
-            (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-             X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-           X.quadraticVariation T ω) ^ 2 +
-          4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ +
-        ∫ ω, (2 * C_rand *
-          (X.process u ω - X.process (bdy_pt k) ω) ^ 4) ∂μ :=
-      fun k => integral_add (h_first_three_i k) (hD2_i k)
-    -- Decompose further: ∫(first three) = ∫(first two) + ∫(4C*QV²)
-    have h_split2 : ∀ k, ∫ ω, (C_det + 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2 +
-        4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ =
-        ∫ ω, (C_det + 4 * C_rand *
-          (∑ i : Fin (ns (ms k) + 1),
-            (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-             X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-           X.quadraticVariation T ω) ^ 2) ∂μ +
-        ∫ ω, (4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ :=
-      fun k => integral_add (h_first_two_i k)
-        ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))
-    -- And: ∫(first two) = ∫C_det + ∫D1
-    have h_split3 : ∀ k, ∫ ω, (C_det + 4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2) ∂μ =
-        ∫ ω, (C_det : ℝ) ∂μ +
-        ∫ ω, (4 * C_rand *
-          (∑ i : Fin (ns (ms k) + 1),
-            (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-             X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-           X.quadraticVariation T ω) ^ 2) ∂μ :=
-      fun k => integral_add (integrable_const C_det) (hD1_i k)
-    -- ∫D1_k → 0
-    have h_D1_tail : Filter.Tendsto (fun k => ∫ ω, (4 * C_rand *
-        (∑ i : Fin (ns (ms k) + 1),
-          (X.process ((↑(i : ℕ) + 1) * T / ↑(ns (ms k) + 1)) ω -
-           X.process (↑(i : ℕ) * T / ↑(ns (ms k) + 1)) ω) ^ 2 -
-         X.quadraticVariation T ω) ^ 2) ∂μ) atTop (nhds 0) := by
-      have := h_qv_L2_nsms.const_mul (4 * C_rand)
-      rw [mul_zero] at this
-      exact this.congr (fun k => (integral_const_mul _ _).symm)
-    -- ∫D2_k → 0 (from E[boundary⁴] ≤ C·(T/(N+1))² → 0)
-    have h_D2_tail : Filter.Tendsto (fun k => ∫ ω, (2 * C_rand *
-        (X.process u ω - X.process (bdy_pt k) ω) ^ 4) ∂μ) atTop (nhds 0) := by
-      -- Factor out constant: ∫(2C*f) = 2C * ∫f
-      simp_rw [integral_const_mul]
-      rw [show (0:ℝ) = 2 * C_rand * 0 from (mul_zero _).symm]
-      apply Filter.Tendsto.const_mul
-      -- Need: ∫(X(u) - X(bdy_pt k))⁴ → 0
-      -- Strategy: squeeze with ito_process_increment_L4_bound
-      set C₄ := 8 * Mμ ^ 4 + 8 * 3 * Mσ ^ 4
-      -- Eventually u - bdy_pt k ≤ 1
-      have h_ev_small : ∀ᶠ k in atTop, u - bdy_pt k ≤ 1 := by
-        have h_sub : Filter.Tendsto (fun k => u - bdy_pt k) atTop (nhds 0) := by
-          have := (tendsto_const_nhds (x := u)).sub h_bdy_conv
-          rwa [sub_self] at this
-        exact (h_sub.eventually (Iio_mem_nhds (by norm_num : (0:ℝ) < 1))).mono
-          fun k hk => hk.le
-      -- Eventually ‖∫f⁴‖ ≤ C₄*(u-bdy_pt k)²
-      have h_ev_bnd : ∀ᶠ k in atTop,
-          ‖∫ ω, (X.process u ω - X.process (bdy_pt k) ω) ^ 4 ∂μ‖ ≤
-          C₄ * (u - bdy_pt k) ^ 2 := by
-        filter_upwards [h_ev_small] with k hk
-        rw [Real.norm_eq_abs, abs_of_nonneg (integral_nonneg fun ω => by positivity)]
-        exact ito_process_increment_L4_bound X hMμ hMσ (bdy_pt k) u
-          (h_bdy_nn k) (h_bdy_le k) hk
-      -- Upper bound → 0
-      have h_upper : Filter.Tendsto (fun k => C₄ * (u - bdy_pt k) ^ 2)
-          atTop (nhds 0) := by
-        have h_sub : Filter.Tendsto (fun k => u - bdy_pt k) atTop (nhds 0) := by
-          have := (tendsto_const_nhds (x := u)).sub h_bdy_conv
-          rwa [sub_self] at this
-        have h_sq := h_sub.pow 2
-        rw [zero_pow (by norm_num : 2 ≠ 0)] at h_sq
-        have := h_sq.const_mul C₄
-        rwa [mul_zero] at this
-      exact squeeze_zero_norm' h_ev_bnd h_upper
-    -- Build ∫g_k → ∫G using the decomposition
-    -- ∫g_k = (∫C_det + ∫D1_k) + ∫(4C*QV²) + ∫D2_k
-    -- → (∫C_det + 0) + ∫(4C*QV²) + 0
-    -- = ∫C_det + ∫(4C*QV²) = ∫(C_det + 4C*QV²) = ∫G
-    simp_rw [h_split1, h_split2, h_split3]
-    -- Goal: Tendsto (fun k => (∫C_det + ∫D1_k) + ∫(4C*QV²) + ∫D2_k) → ∫G
-    -- ∫G = ∫C_det + ∫(4C*QV²) by integral_add
-    have hG_eq : ∫ ω, (C_det + 4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ =
-        ∫ ω, (C_det : ℝ) ∂μ + ∫ ω, (4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ :=
-      integral_add (integrable_const C_det)
-        ((qv_sq_integrable X hMσ T hT.le).const_mul (4 * C_rand))
-    rw [hG_eq]
-    -- Goal: Tendsto (fun k => (∫C_det + ∫D1_k) + ∫(4C*QV²) + ∫D2_k) → ∫C_det + ∫(4C*QV²)
-    -- Build left-assoc: ∫C_det + ∫D1_k → ∫C_det + 0 = ∫C_det
-    have h1 := h_D1_tail.const_add (∫ ω, (C_det : ℝ) ∂μ)
-    simp only [add_zero] at h1
-    -- + ∫(4C*QV²) constant
-    have h2 := h1.add (tendsto_const_nhds
-      (x := ∫ ω, (4 * C_rand * (X.quadraticVariation T ω) ^ 2) ∂μ))
-    -- + ∫D2_k → 0
-    have h3 := h2.add h_D2_tail
-    rw [add_zero] at h3
-    exact h3
+/-- The Itô remainder is adapted on nonnegative times.
 
-/-! ## Main martingale property theorem
-
-Combines SI-increment approximation with L² limit infrastructure via
-`martingale_setIntegral_eq_of_L2_limit`. -/
-
-/-- The Itô formula remainder is a martingale.
-
-    This is the key content of the Itô formula: the process
-    M_t = f(t, X_t) - f(0, X_0) - ∫₀ᵗ [∂_t f + ∂_x f · μ + ½∂²_x f · σ²] ds
-    satisfies the martingale set-integral property.
-
-    **Proof**: M_t is the L² limit of SI-increment approximations M_n(t),
-    each of which satisfies the martingale set-integral property. By
-    `martingale_setIntegral_eq_of_L2_limit`, the property transfers to the limit. -/
-theorem ito_formula_martingale {F : Filtration Ω ℝ}
+It is the `L²` limit of the adapted SI-increment approximations. An
+almost-everywhere convergent subsequence and completeness of the filtration
+then identify the remainder as an `F_t`-measurable random variable. -/
+theorem itoRemainder_adapted {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (f : ℝ → ℝ → ℝ)
-    (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    -- Regularity of diffusion
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M)
-    -- Regularity of drift
-    (hdrift_bdd : ∃ M : ℝ, ∀ t ω, |X.drift t ω| ≤ M)
-    -- Boundedness of derivatives
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (hf_xx_bdd : ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M)
-    (hf_t_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun s => f s x) t| ≤ M)
-    -- Joint continuity of derivatives (C^{1,2} regularity)
-    (hf_t_cont : Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1))
-    (hf'_cont : Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2))
-    (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
-    -- Integrability of the remainder (verified by caller using boundedness of f, drift, etc.)
-    (hrem_int : ∀ t', 0 ≤ t' → Integrable (itoRemainder X f t') μ)
-    (hrem_sq_int : ∀ t', 0 ≤ t' → Integrable (fun ω => (itoRemainder X f t' ω)^2) μ) :
-    ∀ s t : ℝ, 0 ≤ s → s ≤ t →
-      ∀ A : Set Ω, @MeasurableSet Ω (F.σ_algebra s) A →
-      ∫ ω in A, itoRemainder X f t ω ∂μ = ∫ ω in A, itoRemainder X f s ω ∂μ := by
-  intro s t hs hst A hA
-  -- Handle the trivial case s = t
-  by_cases hst_eq : s = t
-  · subst hst_eq; rfl
-  have hst_lt : s < t := lt_of_le_of_ne hst hst_eq
-  have ht_pos : 0 < t := lt_of_le_of_lt hs hst_lt
-  -- Apply martingale_setIntegral_eq_of_L2_limit with:
-  --   M := itoRemainder X f
-  --   M_n n := siIncrementApprox X f t n  (partition of [0, t])
-  exact martingale_setIntegral_eq_of_L2_limit
-    -- Integrability of itoRemainder at s and t
-    (hrem_int s hs)
-    (hrem_int t ht_pos.le)
-    -- Integrability of M_n at s and t
-    (fun n => si_increment_integrable X f hf_x hf_x_bdd t ht_pos.le n s hs)
-    (fun n => si_increment_integrable X f hf_x hf_x_bdd t ht_pos.le n t ht_pos.le)
-    -- Square-integrability of (M_n - itoRemainder) at s and t
-    (fun n => si_increment_diff_sq_integrable X f hf_x hf_x_bdd t ht_pos.le n s hs
-      (hrem_int s hs) (hrem_sq_int s hs))
-    (fun n => si_increment_diff_sq_integrable X f hf_x hf_x_bdd t ht_pos.le n t ht_pos.le
-      (hrem_int t ht_pos.le) (hrem_sq_int t ht_pos.le))
-    -- L² convergence at s (partition of [0,t], evaluated at s ≤ t)
-    (si_increment_L2_convergence X f hf_t hf_x hdiff_bdd hdrift_bdd hf_x_bdd hf_xx_bdd
-      hf_t_bdd hf_t_cont hf'_cont hf''_cont t ht_pos s hs hst
-      (hrem_int s hs) (hrem_sq_int s hs))
-    -- L² convergence at t (partition of [0,t], evaluated at t)
-    (si_increment_L2_convergence X f hf_t hf_x hdiff_bdd hdrift_bdd hf_x_bdd hf_xx_bdd
-      hf_t_bdd hf_t_cont hf'_cont hf''_cont t ht_pos t ht_pos.le le_rfl
-      (hrem_int t ht_pos.le) (hrem_sq_int t ht_pos.le))
-    -- MeasurableSet A in ambient σ-algebra (from F_s ≤ ambient)
-    (F.le_ambient s _ hA)
-    -- Martingale property of M_n: ∫_A M_n(t) = ∫_A M_n(s) for A ∈ F_s
-    (fun n => si_increment_martingale_property X f hf_x hf_x_bdd t ht_pos n
-      s t hs hst le_rfl A hA)
-
-/-- The Itô remainder martingale property with integrability derived from
-    boundedness and square-integrable initial data. -/
-theorem ito_formula_martingale_of_bounds {F : Filtration Ω ℝ}
-    [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
-    (f : ℝ → ℝ → ℝ)
-    (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M)
-    (hdrift_bdd : ∃ M : ℝ, ∀ t ω, |X.drift t ω| ≤ M)
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (hf_xx_bdd : ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M)
-    (hf_t_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun s => f s x) t| ≤ M)
-    (hf_t_cont : Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1))
-    (hf'_cont : Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2))
-    (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
-    (hX0_sq : Integrable (fun ω => (X.process 0 ω) ^ 2) μ) :
-    ∀ s t : ℝ, 0 ≤ s → s ≤ t →
-      ∀ A : Set Ω, @MeasurableSet Ω (F.σ_algebra s) A →
-      ∫ ω in A, itoRemainder X f t ω ∂μ = ∫ ω in A, itoRemainder X f s ω ∂μ := by
-  have hX0 : Integrable (X.process 0) μ :=
-    integrable_of_sq_integrable
-      ((X.process_adapted 0).mono (F.le_ambient 0) le_rfl).aestronglyMeasurable hX0_sq
-  have hrem_int : ∀ t', 0 ≤ t' → Integrable (itoRemainder X f t') μ :=
-    fun t' ht' => itoRemainder_integrable X f hf_t hf_x
-      hf_x_bdd.choose_spec hf_t_bdd.choose_spec hf_xx_bdd.choose_spec
-      hdrift_bdd.choose_spec hdiff_bdd.choose_spec
-      hf_t_cont hf'_cont hf''_cont hX0 t' ht'
-  have hrem_sq_int : ∀ t', 0 ≤ t' →
-      Integrable (fun ω => (itoRemainder X f t' ω)^2) μ :=
-    fun t' ht' => itoRemainder_sq_integrable X f hf_t hf_x
-      hf_x_bdd.choose_spec hf_t_bdd.choose_spec hf_xx_bdd.choose_spec
-      hdrift_bdd.choose_spec hdiff_bdd.choose_spec
-      hf_t_cont hf'_cont hf''_cont hX0_sq t' ht'
-  exact ito_formula_martingale X f hf_t hf_x hdiff_bdd hdrift_bdd
-    hf_x_bdd hf_xx_bdd hf_t_bdd hf_t_cont hf'_cont hf''_cont
-    hrem_int hrem_sq_int
-
-/-! ## Itô's Formula (full theorem)
-
-Combines the martingale property (`ito_formula_martingale`) with the trivial
-initial condition and identity parts. This is the main entry point. -/
-
-/-- Itô's formula for a C² function f applied to an Itô process.
-
-    f(t, X_t) = f(0, X_0) + ∫₀ᵗ [∂_t f + μ ∂_x f + ½ σ² ∂²_x f](s, X_s) ds
-                + stoch_int(t)
-
-    where stoch_int is a martingale. The conclusion asserts the existence of a
-    stochastic integral process that:
-    (i) starts at 0 a.s.
-    (ii) is a martingale (set-integral property for F_s-measurable sets)
-    (iii) satisfies the Itô formula equation
-
-    **Hypotheses**: Beyond C² regularity of f, we need boundedness of derivatives
-    and coefficients. These ensure integrability of the remainder and convergence
-    of the approximation scheme. -/
-theorem ito_formula {F : Filtration Ω ℝ}
-    [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
-    (f : ℝ → ℝ → ℝ)
-    (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
-    (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
-    -- Regularity of diffusion
-    (hdiff_bdd : ∃ M : ℝ, ∀ t ω, |X.diffusion t ω| ≤ M)
-    -- Regularity of drift
-    (hdrift_bdd : ∃ M : ℝ, ∀ t ω, |X.drift t ω| ≤ M)
-    -- Boundedness of derivatives
-    (hf_x_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun x => f t x) x| ≤ M)
-    (hf_xx_bdd : ∃ M : ℝ, ∀ t x, |deriv (deriv (fun x => f t x)) x| ≤ M)
-    (hf_t_bdd : ∃ M : ℝ, ∀ t x, |deriv (fun s => f s x) t| ≤ M)
-    -- Joint continuity of derivatives (C^{1,2} regularity)
-    (hf_t_cont : Continuous (fun p : ℝ × ℝ => deriv (fun t => f t p.2) p.1))
-    (hf'_cont : Continuous (fun p : ℝ × ℝ => deriv (fun x => f p.1 x) p.2))
-    (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
-    -- Initial condition integrability
-    (hX0_sq : Integrable (fun ω => (X.process 0 ω) ^ 2) μ) :
-    ∃ (stoch_int : ℝ → Ω → ℝ),
-    -- (i) Initial condition: the stochastic integral starts at 0
-    (∀ᵐ ω ∂μ, stoch_int 0 ω = 0) ∧
-    -- (ii) Martingale property: for 0 ≤ s ≤ t and A ∈ F_s, ∫_A M_t = ∫_A M_s
-    (∀ s t : ℝ, 0 ≤ s → s ≤ t →
-      ∀ A : Set Ω, @MeasurableSet Ω (F.σ_algebra s) A →
-      ∫ ω in A, stoch_int t ω ∂μ = ∫ ω in A, stoch_int s ω ∂μ) ∧
-    -- (iii) Itô's formula
-    (∀ t : ℝ, t ≥ 0 → ∀ᵐ ω ∂μ,
-      f t (X.process t ω) = f 0 (X.process 0 ω) +
-        (∫ (s : ℝ) in Set.Icc 0 t,
-          (deriv (fun u => f u (X.process s ω)) s +
-           deriv (fun x => f s x) (X.process s ω) * X.drift s ω +
-           (1/2) * deriv (deriv (fun x => f s x)) (X.process s ω) * (X.diffusion s ω)^2)
-          ∂volume) +
-        stoch_int t ω) := by
-  -- The stochastic integral is the Itô remainder
-  refine ⟨itoRemainder X f, ?_, ?_, ?_⟩
-  · -- (i) Initial condition: itoRemainder at t=0 is 0
-    filter_upwards with ω
-    unfold itoRemainder
-    have hmeas_zero : (volume.restrict (Set.Icc (0 : ℝ) 0)) = 0 := by
-      rw [Measure.restrict_eq_zero, Set.Icc_self]; simp
-    rw [hmeas_zero, integral_zero_measure]
-    ring
-  · -- (ii) Martingale property: from ito_formula_martingale
-    exact ito_formula_martingale_of_bounds X f hf_t hf_x hdiff_bdd
-      hdrift_bdd hf_x_bdd hf_xx_bdd hf_t_bdd hf_t_cont hf'_cont hf''_cont hX0_sq
-  · -- (iii) Itô's formula: by definition of itoRemainder
-    intro t ht
-    filter_upwards with ω
-    unfold itoRemainder
-    ring
+    (H : ItoFormulaRegularity X f)
+    (hrem_int : ∀ t, 0 ≤ t → Integrable (itoRemainderModel X f t) μ)
+    (hrem_sq_int : ∀ t, 0 ≤ t →
+      Integrable (fun ω => (itoRemainderModel X f t ω)^2) μ)
+    (u : ℝ) (hu : 0 ≤ u) :
+    @Measurable Ω ℝ (F.σ_algebra u) _ (itoRemainderModel X f u) := by
+  let hf_x := H.space_contDiff
+  let hf_x_bdd := H.space_deriv_bounded
+  rcases hu.eq_or_lt with rfl | hu_pos
+  · have hzero : itoRemainderModel X f 0 = fun _ => 0 := by
+      funext ω
+      unfold itoRemainderModel
+      have hmeas_zero : volume.restrict (Set.Icc (0 : ℝ) 0) = 0 := by
+        rw [Measure.restrict_eq_zero, Set.Icc_self]
+        simp
+      rw [hmeas_zero, integral_zero_measure]
+      ring
+    rw [hzero]
+    exact measurable_const
+  · have hL2 := si_increment_L2_convergence X f H u hu_pos
+      (hrem_int u hu) (hrem_sq_int u hu)
+    have hint : ∀ n, Integrable
+        (fun ω => (siIncrementApprox X f u n u ω - itoRemainderModel X f u ω)^2) μ :=
+      fun n => si_increment_diff_sq_integrable X f hf_x hf_x_bdd
+        u hu n u hu (hrem_int u hu) (hrem_sq_int u hu)
+    have happ_asm : ∀ n, AEStronglyMeasurable (siIncrementApprox X f u n u) μ :=
+      fun n => ((si_increment_adapted X f hf_x u hu n u hu).mono
+        (F.le_ambient u) le_rfl).aestronglyMeasurable
+    obtain ⟨ms, _, hlim⟩ := L2_to_ae_subseq hL2 hint happ_asm
+      (hrem_int u hu).aestronglyMeasurable
+    exact Filtration.measurable_of_tendsto_ae X.usual_conditions
+      (fun n => si_increment_adapted X f hf_x u hu (ms n) u hu) hlim
 
 end SPDE

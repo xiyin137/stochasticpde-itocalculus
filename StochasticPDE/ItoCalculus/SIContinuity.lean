@@ -50,7 +50,7 @@ private lemma abs_pow_four (a : ℝ) : |a| ^ 4 = a ^ 4 := by
     Converts the ordered bound from QuarticBound.lean to the KC format. -/
 theorem stoch_integral_increment_L4_bound_abs {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hs : 0 ≤ s) (ht : 0 ≤ t) :
     (∫ ω, |X.stoch_integral t ω - X.stoch_integral s ω| ^ 4 ∂μ) ≤
@@ -70,7 +70,7 @@ theorem stoch_integral_increment_L4_bound_abs {F : Filtration Ω ℝ}
 /-- Symmetric L⁴ integrability for stochastic integral increments. -/
 theorem stoch_integral_increment_L4_integrable_abs {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (s t : ℝ) (hs : 0 ≤ s) (ht : 0 ≤ t) :
     Integrable (fun ω => |X.stoch_integral t ω - X.stoch_integral s ω| ^ 4) μ := by
@@ -108,7 +108,7 @@ set_option maxHeartbeats 400000 in
     provides the Kolmogorov condition with q=2 > 1. -/
 theorem stoch_integral_continuous_modification {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (T : ℝ) (hT : 0 < T) :
     ∃ SI' : ℝ → Ω → ℝ,
@@ -175,7 +175,7 @@ theorem stoch_integral_continuous_modification {F : Filtration Ω ℝ}
     and the completeness of the filtration under usual conditions. -/
 theorem stoch_integral_continuous_adapted_modification {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (huc : F.usualConditions μ)
     {Mσ : ℝ} (hMσ : ∀ t ω, |X.diffusion t ω| ≤ Mσ)
     (T : ℝ) (hT : 0 < T) :

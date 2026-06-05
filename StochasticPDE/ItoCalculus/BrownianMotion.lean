@@ -18,12 +18,13 @@ needed for the Itô formula proof.
 
 ## Main Definitions
 
-* `BrownianMotion` — standard Brownian motion / Wiener process
+* `BrownianMotion` — standard Brownian motion relative to a filtration
+* `NaturalBrownianMotion` — Brownian motion with its natural filtration
 
 ## Main Results
 
 * `BrownianMotion.is_martingale` — BM is a martingale
-* `BrownianMotion.quadratic_variation` — [W]_t = t
+* `BrownianMotion.quadraticVariation` — the bracket certificate `[W]_t = t`
 * `BrownianMotion.quadratic_variation_compensator` — W²_t - t is a martingale
 
 ## References
@@ -39,7 +40,7 @@ variable {Ω : Type*} [MeasurableSpace Ω]
 
 /-! ## Brownian Motion -/
 
-/-- Standard Brownian motion (Wiener process).
+/-- Standard Brownian motion (Wiener process) relative to a filtration.
 
     A process W : [0, ∞) × Ω → ℝ satisfying:
     1. W_0 = 0 a.s.
@@ -57,6 +58,15 @@ structure BrownianMotion (Ω : Type*) [MeasurableSpace Ω] (μ : Measure Ω) whe
   gaussian_increments : ∀ s t : ℝ, 0 ≤ s → s ≤ t →
     Probability.IsGaussian (fun ω => toAdapted.process t ω - toAdapted.process s ω) μ 0 (t - s)
   nonneg_time : ∀ t : ℝ, t ≤ 0 → ∀ᵐ ω ∂μ, toAdapted.process t ω = 0
+
+/-- Brownian motion equipped specifically with its natural filtration.
+
+Most stochastic-calculus theorems need only a Brownian motion relative to a
+filtration, so `BrownianMotion` intentionally does not force naturality. -/
+structure NaturalBrownianMotion (Ω : Type*) [MeasurableSpace Ω] (μ : Measure Ω)
+    extends BrownianMotion Ω μ where
+  natural_filtration :
+    toBrownianMotion.F.IsNaturalFor toBrownianMotion.toAdapted.process
 
 /-- Zero mean of increments -/
 theorem BrownianMotion.increment_mean_zero {Ω : Type*} [MeasurableSpace Ω] {μ : Measure Ω}
@@ -224,20 +234,6 @@ theorem is_martingale (W : BrownianMotion Ω μ) [IsProbabilityMeasure μ] :
   }
   rfl
 
-/-- The quadratic variation of Brownian motion is t. -/
-theorem quadratic_variation (W : BrownianMotion Ω μ) [IsProbabilityMeasure μ] :
-    ∃ qv : QuadraticVariation W.F,
-      qv.process = W.process ∧
-      (∀ t : ℝ, ∀ᵐ ω ∂μ, qv.variation t ω = t) := by
-  use {
-    process := W.process
-    variation := fun t _ω => t
-    adapted := fun _t => measurable_const
-    mono := fun _ω => monotone_id
-    initial := fun _ω => rfl
-  }
-  exact ⟨rfl, fun t => by filter_upwards with ω; rfl⟩
-
 /-- W²_t - t is a martingale (compensator property of BM quadratic variation).
 
     **Proof**: W_t = W_s + ΔW. Expand W_t² = W_s² + 2·W_s·ΔW + (ΔW)².
@@ -316,6 +312,39 @@ theorem quadratic_variation_compensator (W : BrownianMotion Ω μ) [IsProbabilit
     simp only [Measure.real]
     ring
   rw [hcross2, hvar_rem, add_zero]
+
+/-- Brownian motion is square-integrable at every nonnegative time. -/
+theorem process_sq_integrable (W : BrownianMotion Ω μ) [IsProbabilityMeasure μ]
+    (t : ℝ) (ht : 0 ≤ t) :
+    Integrable (fun ω => (W.process t ω) ^ 2) μ :=
+  ((W.gaussian_increments 0 t (le_refl 0) ht).all_moments 2).congr
+    (by filter_upwards [W.initial] with ω h0; simp [BrownianMotion.process, h0])
+
+/-- The textbook quadratic variation of Brownian motion on `[0, ∞)` is
+the deterministic process `t ↦ t`. The returned structure includes the
+continuity, monotonicity, integrability, and compensator martingale proofs. -/
+def quadraticVariation (W : BrownianMotion Ω μ) [IsProbabilityMeasure μ] :
+    QuadraticVariation W.F μ W.process where
+  variation := fun t _ => t
+  adapted := fun _ _ => measurable_const
+  continuous_paths := by
+    filter_upwards with ω
+    exact continuous_id.continuousOn
+  increasing := by
+    filter_upwards with ω
+    intro s _ t _ hst
+    exact hst
+  initial := by
+    filter_upwards with ω
+    rfl
+  compensated_square_integrable := fun t ht =>
+    (W.process_sq_integrable t ht).sub (integrable_const t)
+  compensated_square_martingale := fun s t hs hst A hA =>
+    W.quadratic_variation_compensator s t hs hst A hA
+
+@[simp] theorem quadraticVariation_apply (W : BrownianMotion Ω μ)
+    [IsProbabilityMeasure μ] (t : ℝ) (ω : Ω) :
+    W.quadraticVariation.variation t ω = t := rfl
 
 end BrownianMotion
 

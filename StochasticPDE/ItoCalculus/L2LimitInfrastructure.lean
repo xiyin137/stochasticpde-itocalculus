@@ -101,6 +101,60 @@ theorem setIntegral_tendsto_of_L2_tendsto [IsProbabilityMeasure μ]
       _ = ε := Real.sqrt_sq (le_of_lt hε)
   linarith
 
+/-- A diagonal approximation converges in `L²` when its inner error is bounded
+by a scalar sequence tending to zero and its outer error converges in `L²`. -/
+theorem L2_tendsto_of_diagonal_bound
+    {f g : ℕ → Ω → ℝ} {h : Ω → ℝ} {ε : ℕ → ℝ}
+    (hfg : ∀ n, Integrable (fun ω => (f n ω - g n ω) ^ 2) μ)
+    (hgh : ∀ n, Integrable (fun ω => (g n ω - h ω) ^ 2) μ)
+    (hbound : ∀ n, ∫ ω, (f n ω - g n ω) ^ 2 ∂μ ≤ ε n)
+    (hε : Filter.Tendsto ε Filter.atTop (nhds 0))
+    (houter : Filter.Tendsto
+      (fun n => ∫ ω, (g n ω - h ω) ^ 2 ∂μ)
+      Filter.atTop (nhds 0)) :
+    Filter.Tendsto
+      (fun n => ∫ ω, (f n ω - h ω) ^ 2 ∂μ)
+      Filter.atTop (nhds 0) := by
+  apply squeeze_zero
+  · exact fun n => integral_nonneg fun ω => sq_nonneg _
+  · intro n
+    have hupper : Integrable (fun ω =>
+        2 * (f n ω - g n ω) ^ 2 +
+          2 * (g n ω - h ω) ^ 2) μ :=
+      ((hfg n).const_mul 2).add ((hgh n).const_mul 2)
+    calc
+      ∫ ω, (f n ω - h ω) ^ 2 ∂μ
+          ≤ ∫ ω, (2 * (f n ω - g n ω) ^ 2 +
+              2 * (g n ω - h ω) ^ 2) ∂μ :=
+            integral_mono_of_nonneg
+              (ae_of_all _ fun ω => sq_nonneg _) hupper
+              (ae_of_all _ fun ω => by
+                nlinarith [sq_nonneg
+                  ((f n ω - g n ω) - (g n ω - h ω))])
+      _ = 2 * (∫ ω, (f n ω - g n ω) ^ 2 ∂μ) +
+          2 * (∫ ω, (g n ω - h ω) ^ 2 ∂μ) := by
+            rw [integral_add, integral_const_mul, integral_const_mul]
+            exact (hfg n).const_mul 2
+            exact (hgh n).const_mul 2
+      _ ≤ 2 * ε n + 2 * (∫ ω, (g n ω - h ω) ^ 2 ∂μ) := by
+            gcongr
+            exact hbound n
+  · simpa only [mul_zero, add_zero] using
+      (hε.const_mul 2).add (houter.const_mul 2)
+
+/-- Square-integrability is transitive across an intermediate function. -/
+theorem sq_sub_integrable_of_sq_sub_integrable
+    {f g h : Ω → ℝ}
+    (hfg : Integrable (fun ω => (f ω - g ω) ^ 2) μ)
+    (hgh : Integrable (fun ω => (g ω - h ω) ^ 2) μ)
+    (hfh : AEStronglyMeasurable (fun ω => (f ω - h ω) ^ 2) μ) :
+    Integrable (fun ω => (f ω - h ω) ^ 2) μ := by
+  apply ((hfg.const_mul 2).add (hgh.const_mul 2)).mono' hfh
+  filter_upwards with ω
+  simp only [Pi.add_apply]
+  rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
+  nlinarith [sq_nonneg ((f ω - g ω) - (g ω - h ω))]
+
 /-- If processes M_n satisfy the martingale set-integral property and converge to M in L²,
     then M also satisfies the martingale set-integral property. -/
 theorem martingale_setIntegral_eq_of_L2_limit [IsProbabilityMeasure μ]

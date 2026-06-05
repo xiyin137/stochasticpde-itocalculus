@@ -6,15 +6,15 @@ Authors: ModularPhysics Contributors
 import StochasticPDE.ItoCalculus.StochasticIntegration
 
 /-!
-# Ito Process Core/Regularity Split
+# Legacy Itô Process Core/Regularity Split
 
 This module introduces a lightweight core definition for Itô processes and a
-separate regularity package. It is an adapter layer for incremental refactoring:
+separate regularity package. It is retained as an internal compatibility layer:
 
 - `ItoProcessCore`: minimal dynamics/decomposition data
 - `ItoProcessRegularity`: analytic and construction hypotheses currently used by proofs
-- `ItoProcess.toCore` / `ItoProcess.toRegularity`: forget/projection maps
-- `ItoProcessCore.toItoProcess`: reconstruction to legacy `ItoProcess`
+- `ItoProcessModel.toCore` / `ItoProcessModel.toRegularity`: forget/projection maps
+- `ItoProcessCore.toItoProcess`: reconstruction to legacy `ItoProcessModel`
 
 The goal is to decouple heavy assumptions from the core object without changing
 the existing Itô formula proof chain.
@@ -133,10 +133,10 @@ structure ItoProcessFiltrationCompatibility {F : Filtration Ω ℝ}
   BM_adapted_to_F : ∀ t : ℝ, @Measurable Ω ℝ (F.σ_algebra t) _ (X.BM.process t)
   usual_conditions : F.usualConditions μ
 
-namespace ItoProcess
+namespace ItoProcessModel
 
 /-- Forget heavy regularity fields. -/
-def toCore {F : Filtration Ω ℝ} (X : ItoProcess F μ) : ItoProcessCore F μ where
+def toCore {F : Filtration Ω ℝ} (X : ItoProcessModel F μ) : ItoProcessCore F μ where
   process := X.process
   drift := X.drift
   diffusion := X.diffusion
@@ -147,7 +147,7 @@ def toCore {F : Filtration Ω ℝ} (X : ItoProcess F μ) : ItoProcessCore F μ w
 
 /-- Extract the heavy regularity package. -/
 def toRegularity {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) : ItoProcessRegularity X.toCore where
+    (X : ItoProcessModel F μ) : ItoProcessRegularity X.toCore where
   stoch_integral_is_L2_limit := X.stoch_integral_is_L2_limit
   process_continuous := X.process_continuous
   drift_time_integrable := X.drift_time_integrable
@@ -161,7 +161,7 @@ def toRegularity {F : Filtration Ω ℝ}
   BM_adapted_to_F := X.BM_adapted_to_F
   usual_conditions := X.usual_conditions
 
-end ItoProcess
+end ItoProcessModel
 
 namespace ItoProcessRegularity
 
@@ -222,9 +222,9 @@ end ItoProcessRegularity
 
 namespace ItoProcessCore
 
-/-- Rebuild the legacy `ItoProcess` from `core + regularity`. -/
+/-- Rebuild the legacy `ItoProcessModel` from `core + regularity`. -/
 def toItoProcess {F : Filtration Ω ℝ}
-    (X : ItoProcessCore F μ) (R : ItoProcessRegularity X) : ItoProcess F μ where
+    (X : ItoProcessCore F μ) (R : ItoProcessRegularity X) : ItoProcessModel F μ where
   process := X.process
   drift := X.drift
   diffusion := X.diffusion
@@ -252,8 +252,8 @@ def toItoProcess {F : Filtration Ω ℝ}
 
 end ItoProcessCore
 
-@[simp] theorem ItoProcess.toItoProcess_toCore {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) :
+@[simp] theorem ItoProcessModel.toItoProcess_toCore {F : Filtration Ω ℝ}
+    (X : ItoProcessModel F μ) :
     X.toCore.toItoProcess X.toRegularity = X := by
   cases X
   rfl

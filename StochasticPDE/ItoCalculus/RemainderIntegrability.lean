@@ -11,7 +11,7 @@ import Mathlib.Analysis.Calculus.MeanValue
 # Ito Remainder Integrability
 
 Under the standard boundedness hypotheses of Itô's formula, the Itô remainder
-`itoRemainder` is integrable (L¹) and square-integrable (L²).
+`itoRemainderModel` is integrable (L¹) and square-integrable (L²).
 
 ## Main Results
 
@@ -89,25 +89,25 @@ theorem f_growth_bound {f : ℝ → ℝ → ℝ}
 
 /-- Ambient measurability from filtration-adapted. -/
 private lemma process_aesm {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) :
+    (X : ItoProcessModel F μ) (t : ℝ) :
     AEStronglyMeasurable (X.process t) μ :=
   ((X.process_adapted t).mono (F.le_ambient t) le_rfl).aestronglyMeasurable
 
 private lemma si_aesm {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) (t : ℝ) (ht : 0 ≤ t) :
+    (X : ItoProcessModel F μ) (t : ℝ) (ht : 0 ≤ t) :
     AEStronglyMeasurable (X.stoch_integral t) μ :=
   X.stoch_integral_aestronglyMeasurable t ht
 
 /-- SI_t ∈ L¹ from SI_t ∈ L². -/
 theorem stoch_integral_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (t : ℝ) (ht : 0 ≤ t) :
+    (X : ItoProcessModel F μ) (t : ℝ) (ht : 0 ≤ t) :
     Integrable (X.stoch_integral t) μ :=
   integrable_of_sq_integrable (si_aesm X t ht) (X.stoch_integral_sq_integrable t ht)
 
 /-- Drift integral bound: |∫₀ᵗ μ ds| ≤ Md * t. -/
 theorem drift_integral_abs_bound {F : Filtration Ω ℝ}
-    (X : ItoProcess F μ) {Md : ℝ} (hd : ∀ t ω, |X.drift t ω| ≤ Md)
+    (X : ItoProcessModel F μ) {Md : ℝ} (hd : ∀ t ω, |X.drift t ω| ≤ Md)
     (_hMd : 0 ≤ Md)
     (t : ℝ) (ht : 0 ≤ t) (ω : Ω) :
     |∫ s in Icc 0 t, X.drift s ω ∂volume| ≤ Md * t := by
@@ -123,7 +123,7 @@ theorem drift_integral_abs_bound {F : Filtration Ω ℝ}
 /-- X_t ∈ L¹ from X_0 ∈ L¹ + bounded drift. -/
 theorem process_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (hX0 : Integrable (X.process 0) μ)
     {Md : ℝ} (hd : ∀ t ω, |X.drift t ω| ≤ Md) (hMd : 0 ≤ Md)
     (t : ℝ) (ht : 0 ≤ t) :
@@ -145,7 +145,7 @@ theorem process_integrable {F : Filtration Ω ℝ}
 /-- X_t ∈ L² from X_0 ∈ L² + bounded drift. -/
 theorem process_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (hX0_sq : Integrable (fun ω => (X.process 0 ω) ^ 2) μ)
     {Md : ℝ} (hd : ∀ t ω, |X.drift t ω| ≤ Md) (hMd : 0 ≤ Md)
     (t : ℝ) (ht : 0 ≤ t) :
@@ -179,7 +179,7 @@ theorem process_sq_integrable {F : Filtration Ω ℝ}
     integral term (they ensure the integrand is measurable in ω for each s). -/
 theorem itoRemainder_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (f : ℝ → ℝ → ℝ)
     (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
     (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
@@ -194,10 +194,10 @@ theorem itoRemainder_integrable {F : Filtration Ω ℝ}
     (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
     (hX0 : Integrable (X.process 0) μ)
     (t' : ℝ) (ht' : 0 ≤ t') :
-    Integrable (itoRemainder X f t') μ := by
-  -- itoRemainder = f(t', X_{t'}) - f(0, X_0) - ∫₀^{t'} [bounded integrand] ds
+    Integrable (itoRemainderModel X f t') μ := by
+  -- itoRemainderModel = f(t', X_{t'}) - f(0, X_0) - ∫₀^{t'} [bounded integrand] ds
   -- Each component is integrable
-  unfold itoRemainder
+  unfold itoRemainderModel
   haveI : Nonempty Ω := by
     by_contra h; rw [not_nonempty_iff] at h
     have := @IsProbabilityMeasure.measure_univ _ _ μ _
@@ -352,7 +352,7 @@ theorem itoRemainder_integrable {F : Filtration Ω ℝ}
     Requires X_0 ∈ L² and the standard boundedness hypotheses. -/
 theorem itoRemainder_sq_integrable {F : Filtration Ω ℝ}
     [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ)
+    (X : ItoProcessModel F μ)
     (f : ℝ → ℝ → ℝ)
     (hf_t : ∀ x, Differentiable ℝ (fun t => f t x))
     (hf_x : ∀ t, ContDiff ℝ 2 (fun x => f t x))
@@ -367,8 +367,8 @@ theorem itoRemainder_sq_integrable {F : Filtration Ω ℝ}
     (hf''_cont : Continuous (fun p : ℝ × ℝ => deriv (deriv (fun x => f p.1 x)) p.2))
     (hX0_sq : Integrable (fun ω => (X.process 0 ω) ^ 2) μ)
     (t' : ℝ) (ht' : 0 ≤ t') :
-    Integrable (fun ω => (itoRemainder X f t' ω) ^ 2) μ := by
-  -- Strategy: |itoRemainder(ω)|² ≤ bound² which is integrable
+    Integrable (fun ω => (itoRemainderModel X f t' ω) ^ 2) μ := by
+  -- Strategy: |itoRemainderModel(ω)|² ≤ bound² which is integrable
   -- First derive L¹ integrability of X_0 from L²
   haveI : Nonempty Ω := by
     by_contra h; rw [not_nonempty_iff] at h
@@ -378,18 +378,18 @@ theorem itoRemainder_sq_integrable {F : Filtration Ω ℝ}
   have hMσ : 0 ≤ Mσ := le_trans (abs_nonneg _) (hσ 0 (Classical.arbitrary Ω))
   have hX0 : Integrable (X.process 0) μ :=
     integrable_of_sq_integrable (process_aesm X 0) hX0_sq
-  -- The itoRemainder is integrable (L¹)
+  -- The itoRemainderModel is integrable (L¹)
   have hrem_int := itoRemainder_integrable X f hf_t hf_x hMx hMt hMxx hd hσ
     hf_t_cont hf'_cont hf''_cont hX0 t' ht'
   -- AEStronglyMeasurable of the squared remainder
-  have hasm : AEStronglyMeasurable (fun ω => (itoRemainder X f t' ω) ^ 2) μ :=
+  have hasm : AEStronglyMeasurable (fun ω => (itoRemainderModel X f t' ω) ^ 2) μ :=
     hrem_int.aestronglyMeasurable.pow 2
-  -- Bound: |itoRemainder(ω)| ≤ C₁ + C₂|X_{t'}(ω)| + C₃|X_0(ω)|
+  -- Bound: |itoRemainderModel(ω)| ≤ C₁ + C₂|X_{t'}(ω)| + C₃|X_0(ω)|
   -- where C₁ = 2|f(0,0)| + Mt|t'| + C_int*t', C₂ = Mx, C₃ = Mx
   -- C_int = Mt + Mx*Md + ½Mxx*Mσ²
   set C_int := Mt + Mx * Md + 1/2 * Mxx * Mσ ^ 2
   set C₁ := 2 * |f 0 0| + Mt * |t'| + |C_int| * t' + Mx * Md * t'
-  -- |itoRemainder(ω)|² ≤ (C₁ + Mx|X_{t'}| + Mx|X_0|)²
+  -- |itoRemainderModel(ω)|² ≤ (C₁ + Mx|X_{t'}| + Mx|X_0|)²
   --                     ≤ 3(C₁² + Mx²|X_{t'}|² + Mx²|X_0|²)
   apply Integrable.mono'
     ((((integrable_const (C₁ ^ 2)).add
@@ -397,9 +397,9 @@ theorem itoRemainder_sq_integrable {F : Filtration Ω ℝ}
       (hX0_sq.const_mul (Mx ^ 2))).const_mul 3) hasm
   filter_upwards [X.integral_form t' ht'] with ω hω
   simp only [Real.norm_eq_abs, Pi.add_apply]
-  rw [abs_of_nonneg (sq_nonneg (itoRemainder X f t' ω))]
-  -- Bound |itoRemainder|
-  unfold itoRemainder
+  rw [abs_of_nonneg (sq_nonneg (itoRemainderModel X f t' ω))]
+  -- Bound |itoRemainderModel|
+  unfold itoRemainderModel
   set Xt := X.process t' ω
   set X0 := X.process 0 ω
   set drift_int := ∫ s in Icc 0 t', X.drift s ω ∂volume
@@ -454,7 +454,7 @@ theorem itoRemainder_sq_integrable {F : Filtration Ω ℝ}
                   abs_nonneg (X.diffusion s ω ^ 2)]
             _ ≤ |C_int| := le_abs_self _
       _ = |C_int| * t' := by rw [Real.volume_real_Icc_of_le ht', sub_zero]
-  -- |itoRemainder| = |f(t', X_{t'}) - f(0, X_0) - lebesgue_int|
+  -- |itoRemainderModel| = |f(t', X_{t'}) - f(0, X_0) - lebesgue_int|
   -- ≤ |f(t', X_{t'})| + |f(0, X_0)| + |lebesgue_int|
   have h_rem_bound : |f t' Xt - f 0 X0 - lebesgue_int| ≤ C₁ + Mx * |Xt| + Mx * |X0| := by
     calc |f t' Xt - f 0 X0 - lebesgue_int|

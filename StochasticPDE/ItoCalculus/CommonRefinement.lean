@@ -540,13 +540,181 @@ theorem sort_partitionFinset_eq (H : SimpleProcess F) :
 
 /-- The refined sum of a simple process over a sorted list of time points.
     This packages the common sum expression used in refinement arguments. -/
-noncomputable def refinedSum (H : SimpleProcess F) (W : BrownianMotion Ω μ)
+structure IntegratorProcess (Ω : Type*) where
+  process : ℝ → Ω → ℝ
+
+/-- Forget the probabilistic laws and retain only the Brownian sample process. -/
+abbrev brownianIntegratorProcess (W : BrownianMotion Ω μ) :
+    IntegratorProcess Ω :=
+  ⟨W.process⟩
+
+/-- The min-capped integral of a simple process against an arbitrary
+integrator process. -/
+noncomputable def integralAgainst (H : SimpleProcess F) (Y : IntegratorProcess Ω)
+    (t : ℝ) (ω : Ω) : ℝ :=
+  ∑ i : Fin H.n, if h : (i : ℕ) + 1 < H.n then
+    H.values i ω *
+      (Y.process (min (H.times ⟨i + 1, h⟩) t) ω -
+       Y.process (min (H.times i) t) ω)
+  else 0
+
+/-- Brownian simple integration is the generic min-capped integral against
+the Brownian sample process. -/
+theorem stochasticIntegral_at_eq_integralAgainst
+    (H : SimpleProcess F) (W : BrownianMotion Ω μ) (t : ℝ) (ω : Ω) :
+    H.stochasticIntegral_at W t ω =
+      H.integralAgainst (brownianIntegratorProcess W) t ω :=
+  H.stochasticIntegral_at_eq_min W t ω
+
+/-- The refined sum of a simple process against an arbitrary integrator. -/
+noncomputable def refinedSum (H : SimpleProcess F) (Y : IntegratorProcess Ω)
     (t : ℝ) (ω : Ω) (L : List ℝ) : ℝ :=
   ∑ k : Fin L.length, if hk : (k : ℕ) + 1 < L.length then
     H.valueAtTime (L.get k) ω *
-      (W.process (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
-       W.process (min (L.get k) t) ω)
+      (Y.process (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
+       Y.process (min (L.get k) t) ω)
   else 0
+
+/-- Across two adjacent points of a refinement, the refined integral changes
+by exactly the corresponding single summand. -/
+theorem refinedSum_increment_adjacent
+    (H : SimpleProcess F) (Y : IntegratorProcess Ω)
+    (L : List ℝ) (hL : L.SortedLT)
+    (k : ℕ) (hk : k + 1 < L.length) (t : ℝ) (ω : Ω) :
+    H.refinedSum Y (min L[k + 1] t) ω L -
+        H.refinedSum Y (min L[k] t) ω L =
+      H.valueAtTime L[k] ω *
+        (Y.process (min L[k + 1] t) ω -
+         Y.process (min L[k] t) ω) := by
+  unfold refinedSum
+  rw [← Finset.sum_sub_distrib]
+  calc
+    ∑ j : Fin L.length,
+        ((if hj : (j : ℕ) + 1 < L.length then
+            H.valueAtTime (L.get j) ω *
+              (Y.process
+                  (min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k + 1] t)) ω -
+               Y.process (min (L.get j) (min L[k + 1] t)) ω)
+          else 0) -
+        (if hj : (j : ℕ) + 1 < L.length then
+            H.valueAtTime (L.get j) ω *
+              (Y.process
+                  (min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k] t)) ω -
+               Y.process (min (L.get j) (min L[k] t)) ω)
+          else 0)) =
+      ∑ j : Fin L.length, if (j : ℕ) = k then
+        H.valueAtTime L[k] ω *
+          (Y.process (min L[k + 1] t) ω -
+           Y.process (min L[k] t) ω)
+        else 0 := by
+      apply Finset.sum_congr rfl
+      intro j _
+      by_cases hj : (j : ℕ) + 1 < L.length
+      · simp only [dif_pos hj]
+        rcases lt_trichotomy (j : ℕ) k with hjk | hjk | hkj
+        · have hj1k : (j : ℕ) + 1 ≤ k := Nat.succ_le_of_lt hjk
+          have h_j1_k : L.get ⟨(j : ℕ) + 1, hj⟩ ≤ L[k] :=
+            hL.strictMono_get.monotone (show
+              (⟨(j : ℕ) + 1, hj⟩ : Fin L.length) ≤ ⟨k, by omega⟩ from hj1k)
+          have h_j_k : L.get j ≤ L[k] :=
+            hL.strictMono_get.monotone (show
+              j ≤ (⟨k, by omega⟩ : Fin L.length) from Nat.le_of_lt hjk)
+          have hkk1 : L[k] ≤ L[k + 1] :=
+            le_of_lt (hL.strictMono_get (show
+              (⟨k, by omega⟩ : Fin L.length) <
+                ⟨k + 1, by omega⟩ by simp [Fin.lt_def]))
+          have h_j1_k1 : L.get ⟨(j : ℕ) + 1, hj⟩ ≤ L[k + 1] :=
+            h_j1_k.trans hkk1
+          have h_j_k1 : L.get j ≤ L[k + 1] := h_j_k.trans hkk1
+          have e_j1_k1 :
+              min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k + 1] t) =
+                min (L.get ⟨(j : ℕ) + 1, hj⟩) t := by
+            rw [← min_assoc, min_eq_left h_j1_k1]
+          have e_j_k1 :
+              min (L.get j) (min L[k + 1] t) = min (L.get j) t := by
+            rw [← min_assoc, min_eq_left h_j_k1]
+          have e_j1_k :
+              min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k] t) =
+                min (L.get ⟨(j : ℕ) + 1, hj⟩) t := by
+            rw [← min_assoc, min_eq_left h_j1_k]
+          have e_j_k :
+              min (L.get j) (min L[k] t) = min (L.get j) t := by
+            rw [← min_assoc, min_eq_left h_j_k]
+          simp only [if_neg (ne_of_lt hjk)]
+          rw [e_j1_k1, e_j_k1, e_j1_k, e_j_k]
+          ring
+        · subst k
+          have hjj1 : L[(j : ℕ)] ≤ L[(j : ℕ) + 1] :=
+            le_of_lt (hL.strictMono_get (show
+              j < (⟨(j : ℕ) + 1, hj⟩ : Fin L.length) by simp [Fin.lt_def]))
+          have e_left :
+              min L[(j : ℕ)] (min L[(j : ℕ) + 1] t) =
+                min L[(j : ℕ)] t := by
+            rw [← min_assoc, min_eq_left hjj1]
+          have e_right :
+              min L[(j : ℕ) + 1] (min L[(j : ℕ)] t) =
+                min L[(j : ℕ)] t :=
+            min_eq_right (min_le_left _ _ |>.trans hjj1)
+          have e_top :
+              min L[(j : ℕ) + 1] (min L[(j : ℕ) + 1] t) =
+                min L[(j : ℕ) + 1] t := by
+            rw [← min_assoc, min_self]
+          have e_bottom :
+              min L[(j : ℕ)] (min L[(j : ℕ)] t) =
+                min L[(j : ℕ)] t := by
+            rw [← min_assoc, min_self]
+          simp only [List.get_eq_getElem]
+          rw [e_left, e_right, e_top, e_bottom]
+          simp only [if_pos]
+          ring
+        · have hk1j : k + 1 ≤ (j : ℕ) := Nat.succ_le_of_lt hkj
+          have h_k1_j : L[k + 1] ≤ L.get j :=
+            hL.strictMono_get.monotone (show
+              (⟨k + 1, by omega⟩ : Fin L.length) ≤ j from hk1j)
+          have h_k_j : L[k] ≤ L.get j :=
+            le_trans
+              (le_of_lt (hL.strictMono_get (show
+                (⟨k, by omega⟩ : Fin L.length) <
+                  ⟨k + 1, by omega⟩ by simp [Fin.lt_def])))
+              h_k1_j
+          have h_k1_j1 : L[k + 1] ≤ L.get ⟨(j : ℕ) + 1, hj⟩ :=
+            le_trans h_k1_j (le_of_lt (hL.strictMono_get (show
+              j < (⟨(j : ℕ) + 1, hj⟩ : Fin L.length) by simp [Fin.lt_def])))
+          have h_k_j1 : L[k] ≤ L.get ⟨(j : ℕ) + 1, hj⟩ :=
+            le_trans h_k_j (le_of_lt (hL.strictMono_get (show
+              j < (⟨(j : ℕ) + 1, hj⟩ : Fin L.length) by simp [Fin.lt_def])))
+          have e_j1_k1 :
+              min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k + 1] t) =
+                min L[k + 1] t :=
+            min_eq_right ((min_le_left _ _).trans h_k1_j1)
+          have e_j_k1 :
+              min (L.get j) (min L[k + 1] t) = min L[k + 1] t :=
+            min_eq_right ((min_le_left _ _).trans h_k1_j)
+          have e_j1_k :
+              min (L.get ⟨(j : ℕ) + 1, hj⟩) (min L[k] t) =
+                min L[k] t :=
+            min_eq_right ((min_le_left _ _).trans h_k_j1)
+          have e_j_k :
+              min (L.get j) (min L[k] t) = min L[k] t :=
+            min_eq_right ((min_le_left _ _).trans h_k_j)
+          simp only [if_neg (ne_of_gt hkj)]
+          rw [e_j1_k1, e_j_k1, e_j1_k, e_j_k]
+          ring
+      · simp only [dif_neg hj]
+        have hj_ne : (j : ℕ) ≠ k := by
+          intro h
+          subst h
+          exact hj hk
+        simp [hj_ne]
+    _ = H.valueAtTime L[k] ω *
+          (Y.process (min L[k + 1] t) ω -
+           Y.process (min L[k] t) ω) := by
+      rw [Finset.sum_eq_single (⟨k, by omega⟩ : Fin L.length)]
+      · simp
+      · intro b _ hb
+        have hbval : (b : ℕ) ≠ k := fun h => hb (Fin.ext h)
+        simp [hbval]
+      · simp
 
 /-- Removing an element from a Finset.sort corresponds to List.erase. -/
 theorem sort_erase_comm (S : Finset ℝ) (s : ℝ) (_hs : s ∈ S) :
@@ -587,12 +755,13 @@ theorem sort_partitionFinset_get (H : SimpleProcess F)
 
 /-! ## Base case: refinedSum over partition finset equals the integral -/
 
-/-- Base case for refinement: the integral equals refinedSum over the partition finset. -/
-theorem refinedSum_partition_base (H : SimpleProcess F) (W : BrownianMotion Ω μ)
+/-- Base case for refinement: the generic integral equals the refined sum over
+the original partition. -/
+theorem refinedSum_partition_base (H : SimpleProcess F) (Y : IntegratorProcess Ω)
     (t : ℝ) (ω : Ω) :
-    H.stochasticIntegral_at W t ω =
-    H.refinedSum W t ω (H.partitionFinset.sort (· ≤ ·)) := by
-  rw [stochasticIntegral_at_eq_min]
+    H.integralAgainst Y t ω =
+    H.refinedSum Y t ω (H.partitionFinset.sort (· ≤ ·)) := by
+  unfold integralAgainst
   unfold refinedSum
   set L := H.partitionFinset.sort (· ≤ ·) with hL_def
   have hlen : L.length = H.n := by
@@ -660,12 +829,12 @@ private theorem valueAtTime_eq_at_nonpartition (H : SimpleProcess F)
 /-- Removing a non-partition point from S doesn't change the refined sum.
     This is the key telescoping lemma: the value (via valueAtTime) is
     constant between partition times, so the BM increments telescope. -/
-theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion Ω μ)
+theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (Y : IntegratorProcess Ω)
     (t : ℝ) (ω : Ω) (S : Finset ℝ) (s : ℝ)
     (hs_in : s ∈ S) (hs_not : s ∉ H.partitionFinset)
     (hS : ∀ i : Fin H.n, H.times i ∈ S) :
-    H.refinedSum W t ω (S.sort (· ≤ ·)) =
-    H.refinedSum W t ω ((S.erase s).sort (· ≤ ·)) := by
+    H.refinedSum Y t ω (S.sort (· ≤ ·)) =
+    H.refinedSum Y t ω ((S.erase s).sort (· ≤ ·)) := by
   rw [sort_erase_comm S s hs_in]
   set L := S.sort (· ≤ ·) with hL_def
   have hL_nodup : L.Nodup := Finset.sort_nodup _ _
@@ -685,11 +854,11 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
   let F : Fin (m + 1) → ℝ := fun k =>
     if hk : (k : ℕ) + 1 < m + 1 then
       H.valueAtTime (L[k.val]'(by omega)) ω *
-        (W.process (min (L[k.val + 1]'(by omega)) t) ω -
-         W.process (min (L[k.val]'(by omega)) t) ω)
+        (Y.process (min (L[k.val + 1]'(by omega)) t) ω -
+         Y.process (min (L[k.val]'(by omega)) t) ω)
     else 0
   -- The original refinedSum equals Σ F
-  have hsum_orig : H.refinedSum W t ω L = ∑ k : Fin (m + 1), F k := by
+  have hsum_orig : H.refinedSum Y t ω L = ∑ k : Fin (m + 1), F k := by
     unfold refinedSum
     exact Fintype.sum_equiv (Fin.castOrderIso hLm).toEquiv _ _ fun k => by
       simp only [RelIso.coe_fn_toEquiv, Fin.castOrderIso_apply, F]
@@ -701,12 +870,12 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
   -- Define the term function for the erased sum (indexed by Fin m)
   let G : Fin m → ℝ := fun k =>
     if hk : (k : ℕ) + 1 < m then
-      H.valueAtTime ((L.eraseIdx p)[k.val]'(by omega)) ω *
-        (W.process (min ((L.eraseIdx p)[k.val + 1]'(by omega)) t) ω -
-         W.process (min ((L.eraseIdx p)[k.val]'(by omega)) t) ω)
+          H.valueAtTime ((L.eraseIdx p)[k.val]'(by omega)) ω *
+        (Y.process (min ((L.eraseIdx p)[k.val + 1]'(by omega)) t) ω -
+         Y.process (min ((L.eraseIdx p)[k.val]'(by omega)) t) ω)
     else 0
   -- The erased refinedSum equals Σ G
-  have hsum_erase : H.refinedSum W t ω (L.eraseIdx p) = ∑ k : Fin m, G k := by
+  have hsum_erase : H.refinedSum Y t ω (L.eraseIdx p) = ∑ k : Fin m, G k := by
     unfold refinedSum; rfl
   rw [hsum_orig, hsum_erase]
   -- Decompose: Σ F = F(⟨p,_⟩) + Σ_{k : Fin m} F(⟨p,_⟩.succAbove k)
@@ -738,11 +907,11 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
       have hk1m : k.val + 1 < m := by omega
       -- Both dif conditions hold; unfold G and F
       have hG : G k = H.valueAtTime (L.eraseIdx p)[k.val] ω *
-          (W.process (min (L.eraseIdx p)[k.val + 1] t) ω -
-           W.process (min (L.eraseIdx p)[k.val] t) ω) := dif_pos hk1m
+          (Y.process (min (L.eraseIdx p)[k.val + 1] t) ω -
+           Y.process (min (L.eraseIdx p)[k.val] t) ω) := dif_pos hk1m
       have hF : F (pfin.succAbove k) = H.valueAtTime L[(pfin.succAbove k).val] ω *
-          (W.process (min L[(pfin.succAbove k).val + 1] t) ω -
-           W.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
+          (Y.process (min L[(pfin.succAbove k).val + 1] t) ω -
+           Y.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
       rw [hG, hF, h_eraseIdx k.val k.isLt, if_pos hkp,
           h_eraseIdx (k.val + 1) hk1m, if_pos hk1p]
       simp only [hsa]
@@ -752,11 +921,11 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
       by_cases hk1 : k.val + 1 < m
       · -- Both conditions hold
         have hG : G k = H.valueAtTime (L.eraseIdx p)[k.val] ω *
-            (W.process (min (L.eraseIdx p)[k.val + 1] t) ω -
-             W.process (min (L.eraseIdx p)[k.val] t) ω) := dif_pos hk1
+            (Y.process (min (L.eraseIdx p)[k.val + 1] t) ω -
+             Y.process (min (L.eraseIdx p)[k.val] t) ω) := dif_pos hk1
         have hF : F (pfin.succAbove k) = H.valueAtTime L[(pfin.succAbove k).val] ω *
-            (W.process (min L[(pfin.succAbove k).val + 1] t) ω -
-             W.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
+            (Y.process (min L[(pfin.succAbove k).val + 1] t) ω -
+             Y.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
         rw [hG, hF, h_eraseIdx k.val k.isLt, if_neg (by omega : ¬(k.val < p)),
             h_eraseIdx (k.val + 1) hk1, if_neg (by omega : ¬(k.val + 1 < p))]
         simp only [hsa]
@@ -770,8 +939,8 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
     have hFp : F pfin = 0 := by
       by_cases hm0 : (pfin : ℕ) + 1 < m + 1
       · have hF_exp : F pfin = H.valueAtTime (L[(pfin : ℕ)]'(by omega)) ω *
-            (W.process (min (L[(pfin : ℕ) + 1]'(by omega)) t) ω -
-             W.process (min (L[(pfin : ℕ)]'(by omega)) t) ω) := dif_pos hm0
+            (Y.process (min (L[(pfin : ℕ) + 1]'(by omega)) t) ω -
+             Y.process (min (L[(pfin : ℕ)]'(by omega)) t) ω) := dif_pos hm0
         rw [hF_exp]
         have hval : H.valueAtTime (L[0]'(by omega)) = fun _ => 0 := by
           by_cases hn0 : H.n = 0
@@ -810,8 +979,8 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
         rw [if_pos (show k.val < p from by omega)] at hsa
         -- F(succAbove k): condition k.val + 1 < m+1, true since k.val < m
         have hF_exp : F (pfin.succAbove k) = H.valueAtTime L[(pfin.succAbove k).val] ω *
-            (W.process (min L[(pfin.succAbove k).val + 1] t) ω -
-             W.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
+            (Y.process (min L[(pfin.succAbove k).val + 1] t) ω -
+             Y.process (min L[(pfin.succAbove k).val] t) ω) := dif_pos (by omega)
         rw [hG0, hF_exp]; symm
         -- valueAtTime(L[m-1]) = 0 (past last active interval)
         have hval : H.valueAtTime (L[m - 1]'(by omega)) = fun _ => 0 := by
@@ -874,34 +1043,34 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
       -- Step 1: Unfold G at p-1 using dif_pos (G is a let-binding, rw can't see through it)
       have hG_step : G ⟨p - 1, by omega⟩ =
           H.valueAtTime ((L.eraseIdx p)[p - 1]) ω *
-            (W.process (min ((L.eraseIdx p)[(p - 1) + 1]) t) ω -
-             W.process (min ((L.eraseIdx p)[p - 1]) t) ω) :=
+            (Y.process (min ((L.eraseIdx p)[(p - 1) + 1]) t) ω -
+             Y.process (min ((L.eraseIdx p)[p - 1]) t) ω) :=
         dif_pos (show (p - 1 : ℕ) + 1 < m from by omega)
       have hG_val : G ⟨p - 1, by omega⟩ =
           H.valueAtTime (L[p - 1]'(by omega)) ω *
-            (W.process (min (L[p + 1]'(by omega)) t) ω -
-             W.process (min (L[p - 1]'(by omega)) t) ω) := by
+            (Y.process (min (L[p + 1]'(by omega)) t) ω -
+             Y.process (min (L[p - 1]'(by omega)) t) ω) := by
         rw [hG_step, he_pm1, he_pp1]
       -- Step 2: Unfold F at pfin
       have hFp_val : F pfin =
           H.valueAtTime (L[p]'(by omega)) ω *
-            (W.process (min (L[p + 1]'(by omega)) t) ω -
-             W.process (min (L[p]'(by omega)) t) ω) :=
+            (Y.process (min (L[p + 1]'(by omega)) t) ω -
+             Y.process (min (L[p]'(by omega)) t) ω) :=
         dif_pos (show p + 1 < m + 1 from by omega)
       -- Step 3: Unfold F at succAbove (p-1)
       have hFsa_val : F (pfin.succAbove ⟨p - 1, by omega⟩) =
           H.valueAtTime (L[p - 1]'(by omega)) ω *
-            (W.process (min (L[p]'(by omega)) t) ω -
-             W.process (min (L[p - 1]'(by omega)) t) ω) :=
+            (Y.process (min (L[p]'(by omega)) t) ω -
+             Y.process (min (L[p - 1]'(by omega)) t) ω) :=
         calc F (pfin.succAbove ⟨p - 1, by omega⟩)
           _ = F ⟨p - 1, by omega⟩ := congrArg F (Fin.ext hsa)
           _ = H.valueAtTime (L[p - 1]'(by omega)) ω *
-                (W.process (min (L[(p - 1) + 1]'(by omega)) t) ω -
-                 W.process (min (L[p - 1]'(by omega)) t) ω) :=
+                (Y.process (min (L[(p - 1) + 1]'(by omega)) t) ω -
+                 Y.process (min (L[p - 1]'(by omega)) t) ω) :=
               dif_pos (show (p - 1 : ℕ) + 1 < m + 1 from by omega)
           _ = H.valueAtTime (L[p - 1]'(by omega)) ω *
-                (W.process (min (L[p]'(by omega)) t) ω -
-                 W.process (min (L[p - 1]'(by omega)) t) ω) := by
+                (Y.process (min (L[p]'(by omega)) t) ω -
+                 Y.process (min (L[p - 1]'(by omega)) t) ω) := by
               simp only [Nat.sub_add_cancel hp_pos]
       rw [hG_val, hFp_val, hFsa_val, hv_pt]; ring
 
@@ -912,26 +1081,25 @@ theorem refinedSum_erase_nonpartition (H : SimpleProcess F) (W : BrownianMotion 
     This is the fundamental "refinement preserves integral" theorem.
 
     Proof by induction on |S \ partitionFinset H|. -/
-theorem refinement_preserves_integral
-    (H : SimpleProcess F) (W : BrownianMotion Ω μ)
+theorem refinement_preserves_integralAgainst
+    (H : SimpleProcess F) (Y : IntegratorProcess Ω)
     (t : ℝ) (ω : Ω)
     (S : Finset ℝ)
     (hS : ∀ i : Fin H.n, H.times i ∈ S) :
     let sorted := S.sort (· ≤ ·)
-    H.stochasticIntegral_at W t ω =
+    H.integralAgainst Y t ω =
     ∑ k : Fin sorted.length, if hk : (k : ℕ) + 1 < sorted.length then
       H.valueAtTime (sorted.get k) ω *
-        (W.process (min (sorted.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
-         W.process (min (sorted.get k) t) ω)
+        (Y.process (min (sorted.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
+         Y.process (min (sorted.get k) t) ω)
     else 0 := by
   intro sorted
-  -- The goal is: integral = refinedSum H W t ω (S.sort (· ≤ ·))
-  change H.stochasticIntegral_at W t ω = H.refinedSum W t ω (S.sort (· ≤ ·))
+  change H.integralAgainst Y t ω = H.refinedSum Y t ω (S.sort (· ≤ ·))
   -- Induction on (S \ partitionFinset H).card
   suffices ∀ (m : ℕ) (T : Finset ℝ),
       (T \ H.partitionFinset).card ≤ m →
       (∀ i : Fin H.n, H.times i ∈ T) →
-      H.stochasticIntegral_at W t ω = H.refinedSum W t ω (T.sort (· ≤ ·)) by
+      H.integralAgainst Y t ω = H.refinedSum Y t ω (T.sort (· ≤ ·)) by
     exact this _ S le_rfl hS
   intro m
   induction m with
@@ -947,7 +1115,7 @@ theorem refinement_preserves_integral
       Finset.Subset.antisymm hT_sub (fun x hx => by
         simp only [partitionFinset, Finset.mem_image, Finset.mem_univ, true_and] at hx
         obtain ⟨i, rfl⟩ := hx; exact hT i)
-    rw [hT_eq]; exact refinedSum_partition_base H W t ω
+    rw [hT_eq]; exact refinedSum_partition_base H Y t ω
   | succ m ih =>
     intro T hcard hT
     by_cases hextra : (T \ H.partitionFinset).Nonempty
@@ -968,11 +1136,11 @@ theorem refinement_preserves_integral
         intro heq
         exact hs_mem.2 (heq ▸ Finset.mem_image.mpr ⟨i, Finset.mem_univ _, rfl⟩)
       -- By IH and telescoping
-      calc H.stochasticIntegral_at W t ω
-          = H.refinedSum W t ω ((T.erase s).sort (· ≤ ·)) :=
+      calc H.integralAgainst Y t ω
+          = H.refinedSum Y t ω ((T.erase s).sort (· ≤ ·)) :=
             ih (T.erase s) h_erase_card h_erase_T
-        _ = H.refinedSum W t ω (T.sort (· ≤ ·)) :=
-            (refinedSum_erase_nonpartition H W t ω T s hs_mem.1 hs_mem.2 hT).symm
+        _ = H.refinedSum Y t ω (T.sort (· ≤ ·)) :=
+            (refinedSum_erase_nonpartition H Y t ω T s hs_mem.1 hs_mem.2 hT).symm
     · -- T \ partitionFinset is empty: same as base case
       rw [Finset.not_nonempty_iff_eq_empty] at hextra
       have hT_sub : T ⊆ H.partitionFinset :=
@@ -981,7 +1149,25 @@ theorem refinement_preserves_integral
         Finset.Subset.antisymm hT_sub (fun x hx => by
           simp only [partitionFinset, Finset.mem_image, Finset.mem_univ, true_and] at hx
           obtain ⟨i, rfl⟩ := hx; exact hT i)
-      rw [hT_eq]; exact refinedSum_partition_base H W t ω
+      rw [hT_eq]; exact refinedSum_partition_base H Y t ω
+
+/-- Brownian stochastic integration is unchanged by refining the partition. -/
+theorem refinement_preserves_integral
+    (H : SimpleProcess F) (W : BrownianMotion Ω μ)
+    (t : ℝ) (ω : Ω)
+    (S : Finset ℝ)
+    (hS : ∀ i : Fin H.n, H.times i ∈ S) :
+    let sorted := S.sort (· ≤ ·)
+    H.stochasticIntegral_at W t ω =
+    ∑ k : Fin sorted.length, if hk : (k : ℕ) + 1 < sorted.length then
+      H.valueAtTime (sorted.get k) ω *
+        (W.process (min (sorted.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
+         W.process (min (sorted.get k) t) ω)
+    else 0 := by
+  intro sorted
+  rw [stochasticIntegral_at_eq_integralAgainst]
+  exact refinement_preserves_integralAgainst H (brownianIntegratorProcess W)
+    t ω S hS
 
 /-- H₁ partition times are in the merged finset. -/
 theorem h1_times_mem_mergedFinset (H₁ H₂ : SimpleProcess F) (i : Fin H₁.n) :
@@ -1008,9 +1194,10 @@ theorem mergedProcess_times_mem (H₁ H₂ : SimpleProcess F) (a b : ℝ)
     `(mergedProcess).valueAtTime = a * H₁.valueAtTime + b * H₂.valueAtTime`. -/
 theorem mergedProcess_refinedSum_eq (H₁ H₂ : SimpleProcess F)
     (W : BrownianMotion Ω μ) (a b : ℝ) (t : ℝ) (ω : Ω) :
-    (mergedProcess H₁ H₂ a b).refinedSum W t ω (mergedList H₁ H₂) =
-    a * H₁.refinedSum W t ω (mergedList H₁ H₂) +
-    b * H₂.refinedSum W t ω (mergedList H₁ H₂) := by
+    (mergedProcess H₁ H₂ a b).refinedSum (brownianIntegratorProcess W) t ω
+      (mergedList H₁ H₂) =
+    a * H₁.refinedSum (brownianIntegratorProcess W) t ω (mergedList H₁ H₂) +
+    b * H₂.refinedSum (brownianIntegratorProcess W) t ω (mergedList H₁ H₂) := by
   unfold refinedSum
   rw [Finset.mul_sum, Finset.mul_sum, ← Finset.sum_add_distrib]
   apply Finset.sum_congr rfl
@@ -1363,6 +1550,200 @@ theorem exists_linear_simple_integral (H₁ H₂ : SimpleProcess F)
     rcases hmem with ⟨j, hj⟩ | ⟨j, hj⟩
     · rw [← hj]; exact hH₁ j
     · rw [← hj]; exact hH₂ j
+
+/-! ## Products on a common refinement -/
+
+/-- The pointwise product of two simple processes on their common refinement. -/
+noncomputable def mergedProductProcess (H₁ H₂ : SimpleProcess F) :
+    SimpleProcess F where
+  n := mergedLen H₁ H₂
+  times := fun k =>
+    (mergedList H₁ H₂).get (k.cast (mergedList_length H₁ H₂).symm)
+  values := fun k ω =>
+    let s := (mergedList H₁ H₂).get (k.cast (mergedList_length H₁ H₂).symm)
+    H₁.valueAtTime s ω * H₂.valueAtTime s ω
+  increasing := by
+    intro i j hij
+    exact mergedList_strictMono H₁ H₂ (by
+      simp only [Fin.lt_def] at hij ⊢
+      exact hij)
+  adapted := by
+    intro i
+    exact (measurable_valueAtTime H₁ _).mul (measurable_valueAtTime H₂ _)
+
+/-- Every partition time of the product process belongs to the common
+refinement. -/
+theorem mergedProductProcess_times_mem (H₁ H₂ : SimpleProcess F)
+    (i : Fin (mergedProductProcess H₁ H₂).n) :
+    (mergedProductProcess H₁ H₂).times i ∈ mergedFinset H₁ H₂ := by
+  have hmem := List.get_mem (mergedList H₁ H₂)
+    (i.cast (mergedList_length (F := F) H₁ H₂).symm)
+  simpa only [mergedList, Finset.mem_sort] using hmem
+
+/-- Evaluation of the product process is the pointwise product of the
+evaluations of its factors. -/
+theorem mergedProductProcess_valueAtTime
+    (H₁ H₂ : SimpleProcess F) (s : ℝ) (ω : Ω) :
+    (mergedProductProcess H₁ H₂).valueAtTime s ω =
+      H₁.valueAtTime s ω * H₂.valueAtTime s ω := by
+  set M := mergedProductProcess H₁ H₂
+  set L := mergedList H₁ H₂
+  by_cases h_in : ∃ (k : Fin M.n) (_ : (k : ℕ) + 1 < M.n),
+      M.times k ≤ s ∧ s < M.times ⟨(k : ℕ) + 1, ‹_›⟩
+  · obtain ⟨k, hk1, hs_lo, hs_hi⟩ := h_in
+    rw [valueAtTime_in_interval M hk1 hs_lo hs_hi]
+    show H₁.valueAtTime
+          (L.get (k.cast (mergedList_length H₁ H₂).symm)) ω *
+        H₂.valueAtTime
+          (L.get (k.cast (mergedList_length H₁ H₂).symm)) ω =
+      H₁.valueAtTime s ω * H₂.valueAtTime s ω
+    have hk_lt : (k : ℕ) + 1 < L.length := by
+      rw [mergedList_length]
+      exact hk1
+    have hget : L.get (k.cast (mergedList_length H₁ H₂).symm) =
+        L[(k : ℕ)] := by simp [List.get_eq_getElem]
+    have ht_k : M.times k = L[(k : ℕ)] := hget
+    have ht_k1 : M.times ⟨(k : ℕ) + 1, hk1⟩ = L[(k : ℕ) + 1] := by
+      show L.get ((⟨(k : ℕ) + 1, hk1⟩ : Fin M.n).cast
+        (mergedList_length H₁ H₂).symm) = L[(k : ℕ) + 1]
+      simp [List.get_eq_getElem]
+    rw [ht_k] at hs_lo
+    rw [ht_k1] at hs_hi
+    rw [hget,
+      congr_fun (H1_valueAtTime_const_on_merged H₁ H₂ hk_lt hs_lo hs_hi) ω,
+      congr_fun (H2_valueAtTime_const_on_merged H₁ H₂ hk_lt hs_lo hs_hi) ω]
+  · have hM_zero : M.valueAtTime s ω = 0 := by
+      unfold valueAtTime
+      simp only [dif_neg h_in]
+    have hH₁_zero : H₁.valueAtTime s ω = 0 := by
+      unfold valueAtTime
+      split
+      next h =>
+        exfalso
+        obtain ⟨j, hj, hj_lo, hj_hi⟩ := h
+        exact h_in (original_interval_implies_merged H₁ H₂ 0 0
+          (times_mem_merged₁ H₁ H₂ j)
+          (times_mem_merged₁ H₁ H₂ ⟨(j : ℕ) + 1, hj⟩) hj_lo hj_hi)
+      next => rfl
+    rw [hM_zero, hH₁_zero, zero_mul]
+
+/-- The common-refinement product is adapted to the Brownian filtration when
+both factors are. -/
+theorem mergedProductProcess_adapted_BM
+    (H₁ H₂ : SimpleProcess F) (W : BrownianMotion Ω μ)
+    (hH₁ : ∀ i : Fin H₁.n,
+      @Measurable Ω ℝ (W.F.σ_algebra (H₁.times i)) _ (H₁.values i))
+    (hH₂ : ∀ i : Fin H₂.n,
+      @Measurable Ω ℝ (W.F.σ_algebra (H₂.times i)) _ (H₂.values i)) :
+    ∀ i : Fin (mergedProductProcess H₁ H₂).n,
+      @Measurable Ω ℝ
+        (W.F.σ_algebra ((mergedProductProcess H₁ H₂).times i)) _
+        ((mergedProductProcess H₁ H₂).values i) := by
+  intro i
+  exact (valueAtTime_measurable_filtration H₁ _ hH₁).mul
+    (valueAtTime_measurable_filtration H₂ _ hH₂)
+
+/-- Bounds multiply under the common-refinement product. -/
+theorem mergedProductProcess_bounded
+    (H₁ H₂ : SimpleProcess F)
+    (hH₁ : ∀ i : Fin H₁.n, ∃ C : ℝ, ∀ ω, |H₁.values i ω| ≤ C)
+    (hH₂ : ∀ i : Fin H₂.n, ∃ C : ℝ, ∀ ω, |H₂.values i ω| ≤ C) :
+    ∀ i : Fin (mergedProductProcess H₁ H₂).n,
+      ∃ C : ℝ, ∀ ω, |(mergedProductProcess H₁ H₂).values i ω| ≤ C := by
+  intro i
+  obtain ⟨C₁, hC₁⟩ := valueAtTime_bounded H₁ _ hH₁
+  obtain ⟨C₂, hC₂⟩ := valueAtTime_bounded H₂ _ hH₂
+  refine ⟨|C₁| * |C₂|, fun ω => ?_⟩
+  change
+    |H₁.valueAtTime _ ω * H₂.valueAtTime _ ω| ≤ |C₁| * |C₂|
+  rw [abs_mul]
+  exact mul_le_mul
+    ((hC₁ ω).trans (le_abs_self C₁))
+    ((hC₂ ω).trans (le_abs_self C₂))
+    (abs_nonneg _) (abs_nonneg _)
+
+/-- Nonnegative partition times are preserved by common refinement. -/
+theorem mergedProductProcess_nonneg_times
+    (H₁ H₂ : SimpleProcess F)
+    (hH₁ : ∀ i : Fin H₁.n, 0 ≤ H₁.times i)
+    (hH₂ : ∀ i : Fin H₂.n, 0 ≤ H₂.times i) :
+    ∀ i : Fin (mergedProductProcess H₁ H₂).n,
+      0 ≤ (mergedProductProcess H₁ H₂).times i := by
+  intro i
+  have hmem := mergedProductProcess_times_mem H₁ H₂ i
+  simp only [mergedFinset, Finset.mem_union, partitionFinset, Finset.mem_image,
+    Finset.mem_univ, true_and] at hmem
+  rcases hmem with ⟨j, hj⟩ | ⟨j, hj⟩
+  · rw [← hj]
+    exact hH₁ j
+  · rw [← hj]
+    exact hH₂ j
+
+/-- The time-indexed stochastic integral of a simple process, regarded only as
+an integrator process. -/
+noncomputable def stochasticIntegralProcess
+    (H : SimpleProcess F) (W : BrownianMotion Ω μ) :
+    IntegratorProcess Ω :=
+  ⟨fun t => H.stochasticIntegral_at W t⟩
+
+/-- Finite-step stochastic associativity:
+
+`∫ H_s d(∫ K_s dW_s) = ∫ H_s K_s dW_s`.
+
+Both sides are finite sums; the proof refines both partitions to their sorted
+union and applies the adjacent-increment identity. -/
+theorem mergedProductProcess_stochasticIntegral_at
+    (H K : SimpleProcess F) (W : BrownianMotion Ω μ)
+    (t : ℝ) (ω : Ω) :
+    (mergedProductProcess H K).stochasticIntegral_at W t ω =
+      H.integralAgainst (stochasticIntegralProcess K W) t ω := by
+  let L := mergedList H K
+  have hprod := refinement_preserves_integral
+    (mergedProductProcess H K) W t ω
+    (mergedFinset H K) (mergedProductProcess_times_mem H K)
+  have houter := refinement_preserves_integralAgainst
+    H (stochasticIntegralProcess K W) t ω
+    (mergedFinset H K) (h1_times_mem_mergedFinset H K)
+  rw [hprod, houter]
+  change
+    (mergedProductProcess H K).refinedSum
+        (brownianIntegratorProcess W) t ω L =
+      H.refinedSum (stochasticIntegralProcess K W) t ω L
+  unfold refinedSum
+  apply Finset.sum_congr rfl
+  intro k _
+  by_cases hk : (k : ℕ) + 1 < L.length
+  · simp only [dif_pos hk]
+    rw [mergedProductProcess_valueAtTime]
+    have hK1 := refinement_preserves_integral K W
+      (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω
+      (mergedFinset H K) (h2_times_mem_mergedFinset H K)
+    have hK0 := refinement_preserves_integral K W
+      (min (L.get k) t) ω
+      (mergedFinset H K) (h2_times_mem_mergedFinset H K)
+    change K.stochasticIntegral_at W
+        (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω =
+      K.refinedSum (brownianIntegratorProcess W)
+        (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω L at hK1
+    change K.stochasticIntegral_at W (min (L.get k) t) ω =
+      K.refinedSum (brownianIntegratorProcess W)
+        (min (L.get k) t) ω L at hK0
+    change
+      H.valueAtTime (L.get k) ω * K.valueAtTime (L.get k) ω *
+          (W.process (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
+           W.process (min (L.get k) t) ω) =
+        H.valueAtTime (L.get k) ω *
+          (K.stochasticIntegral_at W
+              (min (L.get ⟨(k : ℕ) + 1, hk⟩) t) ω -
+           K.stochasticIntegral_at W (min (L.get k) t) ω)
+    rw [hK1, hK0]
+    have hinc := refinedSum_increment_adjacent K
+      (brownianIntegratorProcess W) L
+      (mergedList_sortedLT H K) (k : ℕ) hk t ω
+    simp only [List.get_eq_getElem] at hinc ⊢
+    rw [hinc]
+    ring
+  · simp only [dif_neg hk]
 
 end SimpleProcess
 

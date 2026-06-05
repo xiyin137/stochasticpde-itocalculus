@@ -16,16 +16,15 @@ import Mathlib.Analysis.Calculus.ContDiff.Defs
 import Mathlib.MeasureTheory.Function.L2Space
 
 /-!
-# Stochastic Integration (Itô Calculus)
+# Internal Stochastic Integration
 
-This file develops stochastic integration with respect to Brownian motion
-and more general semimartingales.
+This file develops the L² machinery used by the analytic proof. The public
+textbook definitions are in `ItoProcess.lean`.
 
 ## Main Definitions
 
-* `StochasticIntegral` - The Itô integral ∫₀ᵗ H_s dW_s
-* `ItoProcess` - Processes of the form dX = μ dt + σ dW
-* `ItoFormula` - Itô's formula for C² functions
+* `ItoIntegral` - The Itô integral ∫₀ᵗ H_s dW_s on a finite horizon
+* `ItoProcessModel` - The proof-oriented representation of an Itô process
 
 ## References
 
@@ -42,7 +41,8 @@ variable {Ω : Type*} [MeasurableSpace Ω]
 /-! ## Simple Processes
 
 The `SimpleProcess` structure, `stochasticIntegral`, and `stochasticIntegral_at` are
-defined in `Helpers/SimpleProcessDef.lean` to avoid import cycles with helper files.
+defined in `SimpleProcess.lean` to keep the finite-step representation independent
+of the later `L²` construction.
 The isometry proof and other theorems are proved here. -/
 
 namespace SimpleProcess
@@ -1321,7 +1321,7 @@ end ItoIntegral
 
     The stochastic integral ∫₀ᵗ σ_s dW_s is represented as a process field,
     characterized as an L² limit of simple process integrals. -/
-structure ItoProcess (F : Filtration Ω ℝ) (μ : Measure Ω) where
+structure ItoProcessModel (F : Filtration Ω ℝ) (μ : Measure Ω) where
   /-- The process X -/
   process : ℝ → Ω → ℝ
   /-- The drift coefficient μ -/
@@ -1396,21 +1396,22 @@ structure ItoProcess (F : Filtration Ω ℝ) (μ : Measure Ω) where
       Parallel to `diffusion_adapted` for the diffusion coefficient. -/
   drift_adapted : ∀ t : ℝ, @Measurable Ω ℝ (F.σ_algebra t) _ (drift t)
   /-- The drift coefficient is jointly measurable in (t, ω).
-      Together with adaptedness, this gives progressive measurability,
-      needed for parametric integral measurability via Fubini arguments.
+      This is the product-measurability hypothesis used by the current
+      parametric-integral and Fubini arguments. Progressive measurability is
+      stronger in continuous time and should be supplied separately when a
+      theorem specifically requires it.
       Parallel to `diffusion_jointly_measurable` for the diffusion coefficient. -/
   drift_jointly_measurable : Measurable (Function.uncurry drift)
   /-- The diffusion coefficient is adapted to the filtration F:
       σ(t, ·) is F_t-measurable for each t. This is a standard requirement in
       stochastic analysis — the diffusion coefficient must use only information
-      available at time t. Together with joint measurability, this gives progressive
-      measurability. Adaptedness is essential for the conditional isometry
+      available at time t. Adaptedness is essential for the conditional isometry
       E[Z₁·Z₂] = 0 on disjoint intervals (needed for QV convergence and Itô's formula). -/
   diffusion_adapted : ∀ t : ℝ, @Measurable Ω ℝ (F.σ_algebra t) _ (diffusion t)
   /-- The diffusion coefficient is jointly measurable in (t, ω).
-      This is a standard requirement in stochastic analysis: σ(t, ω) must be
-      progressively measurable (adapted + jointly measurable). Joint measurability
-      is needed for Fubini/Tonelli arguments and for inner integral measurability. -/
+      The current proof uses this for Fubini/Tonelli arguments and inner-integral
+      measurability. It does not identify joint measurability plus adaptedness
+      with progressive measurability. -/
   diffusion_jointly_measurable : Measurable (Function.uncurry diffusion)
   /-- The squared diffusion is integrable in time for each ω.
       This is a pathwise regularity condition for the diffusion coefficient:
@@ -1426,16 +1427,15 @@ structure ItoProcess (F : Filtration Ω ℝ) (μ : Measure Ω) where
       σ ∈ L²([0,t] × Ω) for the Itô integral theory. -/
   diffusion_sq_integral_integrable : ∀ (t : ℝ), 0 ≤ t →
     Integrable (fun ω => ∫ s in Set.Icc 0 t, (diffusion s ω)^2 ∂volume) μ
-  /-- The working filtration F is a sub-filtration of the BM's natural filtration.
+  /-- The working filtration F is a sub-filtration of the filtration carried by `BM`.
       This is a compatibility condition: if A ∈ F_s then A ∈ BM.F_s, which allows
       the martingale property (proved w.r.t. BM.F) to imply the F-martingale property.
       In the standard setup where F = BM.F, this is just `le_refl`. -/
   F_le_BM_F : ∀ t, F.σ_algebra t ≤ BM.F.σ_algebra t
   /-- The Brownian motion is adapted to the working filtration F.
-      Standard assumption in Itô calculus: the working filtration F contains
-      BM's natural filtration (Karatzas-Shreve §2.7). Combined with `F_le_BM_F`,
-      this means F and BM.F agree at each time. In the standard setup where
-      F = BM.F, this is `BM.toAdapted.adapted t`.
+      This does not by itself say that `BM.F` is the natural filtration; use
+      `NaturalBrownianMotion` when that exact property is needed. In the standard
+      setup where F = BM.F, this is `BM.toAdapted.adapted t`.
       Needed for the stochastic integral to be F-adapted: the L² limit of
       F-adapted simple process integrals inherits F-adaptedness. -/
   BM_adapted_to_F : ∀ t : ℝ, @Measurable Ω ℝ (F.σ_algebra t) _ (BM.process t)
@@ -1452,7 +1452,7 @@ structure ItoProcess (F : Filtration Ω ℝ) (μ : Measure Ω) where
       for L² martingales with continuous quadratic variation). -/
   process_continuous : ∀ᵐ ω ∂μ, Continuous (fun t => process t ω)
 
-namespace ItoProcess
+namespace ItoProcessModel
 
 variable {F : Filtration Ω ℝ} {μ : Measure Ω}
 
@@ -1499,7 +1499,7 @@ private theorem stochasticIntegral_at_Ft_measurable
     Derived from a.e. convergence of the approximating sequence: each SI_n(t) is
     measurable (hence ASM), and SI_n(t) → SI(t) a.e., so SI(t) is ASM by
     `aestronglyMeasurable_of_tendsto_ae`. -/
-theorem stoch_integral_aestronglyMeasurable (X : ItoProcess F μ)
+theorem stoch_integral_aestronglyMeasurable (X : ItoProcessModel F μ)
     (t : ℝ) (ht : 0 ≤ t) :
     AEStronglyMeasurable (X.stoch_integral t) μ := by
   obtain ⟨approx, h_adapted, _, _, _, _, _, hae⟩ := X.stoch_integral_is_L2_limit
@@ -1519,7 +1519,7 @@ theorem stoch_integral_aestronglyMeasurable (X : ItoProcess F μ)
     4. ∫⁻ ofReal(SI_n²) = ofReal(∫ SI_n²) (Bochner = lintegral for nonneg integrable)
     5. liminf ofReal(∫ SI_n²) = ofReal(L) (Tendsto.liminf_eq from isometry convergence)
     6. ofReal(L) < ⊤ -/
-theorem stoch_integral_sq_integrable (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem stoch_integral_sq_integrable (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (t : ℝ) (ht : t ≥ 0) :
     Integrable (fun ω => (X.stoch_integral t ω) ^ 2) μ := by
   obtain ⟨approx, h_adapted, h_bounded, h_nonneg, _, hiso, _, hae⟩ :=
@@ -1583,7 +1583,7 @@ theorem stoch_integral_sq_integrable (X : ItoProcess F μ) [IsProbabilityMeasure
 /-- The stochastic integral is integrable at each t ≥ 0.
     On a probability space, follows from `stoch_integral_sq_integrable`:
     L² ⊂ L¹ on finite measure spaces (Cauchy-Schwarz). -/
-theorem stoch_integral_integrable (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem stoch_integral_integrable (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (t : ℝ) (ht : t ≥ 0) :
     Integrable (X.stoch_integral t) μ := by
   -- L² ⊂ L¹ on probability spaces: |f(ω)| ≤ f(ω)² + 1
@@ -1607,7 +1607,7 @@ theorem stoch_integral_integrable (X : ItoProcess F μ) [IsProbabilityMeasure μ
 
     Uses: `BM_adapted_to_F` (BM is F-adapted), `usual_conditions` (completeness). -/
 theorem stoch_integral_adapted [IsProbabilityMeasure μ]
-    (X : ItoProcess F μ) (t : ℝ) (ht : 0 ≤ t) :
+    (X : ItoProcessModel F μ) (t : ℝ) (ht : 0 ≤ t) :
     @Measurable Ω ℝ (F.σ_algebra t) _ (X.stoch_integral t) := by
   -- Step 1: Get F-adapted approximants with a.e. convergence
   obtain ⟨approx, h_adapted, _, _, _, _, _, hae⟩ := X.stoch_integral_is_L2_limit
@@ -1648,7 +1648,7 @@ theorem stoch_integral_adapted [IsProbabilityMeasure μ]
 
 /-- The stochastic integral is measurable (in the ambient σ-algebra) at each t ≥ 0.
     Follows from F_t-measurability (stoch_integral_adapted) since F_t ≤ ambient. -/
-theorem stoch_integral_measurable (X : ItoProcess F μ) [IsProbabilityMeasure μ]
+theorem stoch_integral_measurable (X : ItoProcessModel F μ) [IsProbabilityMeasure μ]
     (t : ℝ) (ht : 0 ≤ t) :
     Measurable (X.stoch_integral t) :=
   (X.stoch_integral_adapted t ht).mono (F.le_ambient t) le_rfl
@@ -1656,7 +1656,7 @@ theorem stoch_integral_measurable (X : ItoProcess F μ) [IsProbabilityMeasure μ
 /-- The stochastic integral at time 0 is 0 a.s.
     Follows from L² convergence: simple process integrals at time 0 are all 0,
     so the L² limit is 0. Proved in Helpers/ from `stoch_integral_is_L2_limit`. -/
-theorem stoch_integral_initial (X : ItoProcess F μ) :
+theorem stoch_integral_initial (X : ItoProcessModel F μ) :
     ∀ᵐ ω ∂μ, X.stoch_integral 0 ω = 0 := by
   obtain ⟨approx, _, _, hnn, _, _, _, hae⟩ := X.stoch_integral_is_L2_limit
   -- Step 1: Simple process integrals at t=0 are all 0.
@@ -1699,7 +1699,7 @@ theorem stoch_integral_initial (X : ItoProcess F μ) :
     Proof: simple process integrals are martingales (Phase 3), L² limits preserve
     the martingale set-integral property (Phase 4), and F ≤ BM.F lets us
     upgrade F-measurability of A to BM.F-measurability. -/
-theorem stoch_integral_martingale (X : ItoProcess F μ) [IsProbabilityMeasure μ] (s t : ℝ)
+theorem stoch_integral_martingale (X : ItoProcessModel F μ) [IsProbabilityMeasure μ] (s t : ℝ)
     (hs : 0 ≤ s) (hst : s ≤ t)
     (A : Set Ω) (hA : @MeasurableSet Ω (F.σ_algebra s) A) :
     ∫ ω in A, X.stoch_integral t ω ∂μ = ∫ ω in A, X.stoch_integral s ω ∂μ := by
@@ -1715,6 +1715,6 @@ theorem stoch_integral_martingale (X : ItoProcess F μ) [IsProbabilityMeasure μ
     (fun u hu _ => X.stoch_integral_sq_integrable u hu)
     hs hst le_rfl hA'
 
-end ItoProcess
+end ItoProcessModel
 
 end SPDE

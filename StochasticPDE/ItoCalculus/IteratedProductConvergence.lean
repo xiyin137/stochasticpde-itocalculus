@@ -71,6 +71,87 @@ theorem diff_sq_integrable_prod {t : ℝ} [IsFiniteMeasure μ]
       2 * ((f p.1 p.2) ^ 2 + (g p.1 p.2) ^ 2) := by nlinarith [sq_nonneg (f p.1 p.2 + g p.1 p.2)]
   linarith
 
+/-- Multiplication by a fixed bounded jointly measurable function preserves
+product-space `L²` convergence. The result also supplies integrability of every
+multiplied squared error. -/
+theorem bounded_multiplier_L2
+    [SFinite μ] {t : ℝ} {h g : ℝ → Ω → ℝ} {F : ℕ → ℝ → Ω → ℝ}
+    (hh_jm : Measurable (Function.uncurry h))
+    (hg_jm : Measurable (Function.uncurry g))
+    (hF_jm : ∀ n, Measurable (Function.uncurry (F n)))
+    (hh_bdd : ∃ C, ∀ s ω, |h s ω| ≤ C)
+    (hbase_int : ∀ n, Integrable (fun p : ℝ × Ω =>
+      (F n p.1 p.2 - g p.1 p.2) ^ 2)
+      ((volume.restrict (Icc 0 t)).prod μ))
+    (hbase_tendsto : Tendsto (fun n => ∫ ω, ∫ s in Icc 0 t,
+      (F n s ω - g s ω) ^ 2 ∂volume ∂μ) atTop (nhds 0)) :
+    (∀ n, Integrable (fun p : ℝ × Ω =>
+      (h p.1 p.2 * F n p.1 p.2 - h p.1 p.2 * g p.1 p.2) ^ 2)
+      ((volume.restrict (Icc 0 t)).prod μ)) ∧
+    Tendsto (fun n => ∫ ω, ∫ s in Icc 0 t,
+      (h s ω * F n s ω - h s ω * g s ω) ^ 2
+      ∂volume ∂μ) atTop (nhds 0) := by
+  obtain ⟨C, hC⟩ := hh_bdd
+  let D := |C|
+  have hbound : ∀ n (p : ℝ × Ω),
+      (h p.1 p.2 * F n p.1 p.2 - h p.1 p.2 * g p.1 p.2) ^ 2 ≤
+        D ^ 2 * (F n p.1 p.2 - g p.1 p.2) ^ 2 := by
+    intro n p
+    have hh : |h p.1 p.2| ≤ D :=
+      (hC p.1 p.2).trans (le_abs_self C)
+    have hsq : (h p.1 p.2) ^ 2 ≤ D ^ 2 := by
+      nlinarith [sq_abs (h p.1 p.2), abs_nonneg (h p.1 p.2)]
+    rw [show h p.1 p.2 * F n p.1 p.2 -
+        h p.1 p.2 * g p.1 p.2 =
+        h p.1 p.2 * (F n p.1 p.2 - g p.1 p.2) by ring, mul_pow]
+    exact mul_le_mul_of_nonneg_right hsq (sq_nonneg _)
+  have herr_int : ∀ n, Integrable (fun p : ℝ × Ω =>
+      (h p.1 p.2 * F n p.1 p.2 - h p.1 p.2 * g p.1 p.2) ^ 2)
+      ((volume.restrict (Icc 0 t)).prod μ) := by
+    intro n
+    apply ((hbase_int n).const_mul (D ^ 2)).mono'
+    · exact (((hh_jm.mul (hF_jm n)).sub (hh_jm.mul hg_jm)).pow_const 2)
+        |>.aestronglyMeasurable
+    · filter_upwards with p
+      rw [Real.norm_eq_abs, abs_of_nonneg (sq_nonneg _)]
+      exact hbound n p
+  refine ⟨herr_int, ?_⟩
+  let ν := (volume.restrict (Icc 0 t)).prod μ
+  have hbase_prod : Tendsto (fun n => ∫ p : ℝ × Ω,
+      (F n p.1 p.2 - g p.1 p.2) ^ 2 ∂ν) atTop (nhds 0) := by
+    have heq :
+        (fun n => ∫ p : ℝ × Ω,
+          (F n p.1 p.2 - g p.1 p.2) ^ 2 ∂ν) =
+        (fun n => ∫ ω, ∫ s in Icc 0 t,
+          (F n s ω - g s ω) ^ 2 ∂volume ∂μ) := by
+      funext n
+      exact integral_prod_symm _ (hbase_int n)
+    rw [heq]
+    exact hbase_tendsto
+  have herr_prod : Tendsto (fun n => ∫ p : ℝ × Ω,
+      (h p.1 p.2 * F n p.1 p.2 -
+        h p.1 p.2 * g p.1 p.2) ^ 2 ∂ν) atTop (nhds 0) := by
+    apply squeeze_zero
+    · exact fun n => integral_nonneg fun p => sq_nonneg _
+    · intro n
+      exact integral_mono_of_nonneg
+        (ae_of_all _ fun p => sq_nonneg _)
+        ((hbase_int n).const_mul (D ^ 2))
+        (ae_of_all _ fun p => hbound n p)
+    · simpa only [integral_const_mul, mul_zero] using
+        tendsto_const_nhds.mul hbase_prod
+  have heq :
+      (fun n => ∫ ω, ∫ s in Icc 0 t,
+        (h s ω * F n s ω - h s ω * g s ω) ^ 2
+        ∂volume ∂μ) =
+      (fun n => ∫ p : ℝ × Ω,
+        (h p.1 p.2 * F n p.1 p.2 -
+          h p.1 p.2 * g p.1 p.2) ^ 2 ∂ν) := by
+    funext n
+    exact (integral_prod_symm _ (herr_int n)).symm
+  rw [heq]
+  exact herr_prod
+
 /-- Iterated integral product convergence from L² convergence on [0,t] × Ω. -/
 theorem iterated_product_integral_tendsto [IsProbabilityMeasure μ]
     {f g : ℝ → Ω → ℝ} {F G : ℕ → ℝ → Ω → ℝ}
